@@ -14,9 +14,8 @@ The latest builds of `main`, via [nightly.link](https://nightly.link/waffulzz/Ul
 | Platform | Download |
 | --- | --- |
 | Windows x64 | [UltimateUJL-windows-x64.zip](https://nightly.link/waffulzz/UltimateUJL/workflows/builds/main/UltimateUJL-windows-x64.zip) |
-| Linux x64 | [UltimateUJL-linux-x64.zip](https://nightly.link/waffulzz/UltimateUJL/workflows/builds/main/UltimateUJL-linux-x64.zip) |
-| macOS (Apple Silicon) | [UltimateUJL-macos-arm64.zip](https://nightly.link/waffulzz/UltimateUJL/workflows/builds/main/UltimateUJL-macos-arm64.zip) |
-| macOS (Intel) | [UltimateUJL-macos-x64.zip](https://nightly.link/waffulzz/UltimateUJL/workflows/builds/main/UltimateUJL-macos-x64.zip) |
+| Linux x64 (AppImage) | [UltimateUJL-linux-x64.zip](https://nightly.link/waffulzz/UltimateUJL/workflows/builds/main/UltimateUJL-linux-x64.zip) |
+| macOS (universal: Apple Silicon + Intel) | [UltimateUJL-macos-universal.zip](https://nightly.link/waffulzz/UltimateUJL/workflows/builds/main/UltimateUJL-macos-universal.zip) |
 | iOS / iPadOS (unsigned IPA) | [UltimateUJL-ios-arm64-unsigned.zip](https://nightly.link/waffulzz/UltimateUJL/workflows/builds/main/UltimateUJL-ios-arm64-unsigned.zip) |
 
 These are the artifacts of the **Playable builds** workflow, kept for 90 days. macOS builds aren't notarized, and

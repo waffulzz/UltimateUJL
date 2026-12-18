@@ -94,6 +94,11 @@ jobs:
           ${{ matrix.python }} -I tests/asset_import_test.py build/playable/ujl_asset_test$suffix
           build/playable/ujl_arcade_test$suffix
           build/playable/ujl_arcade_stage1_test$suffix
+      - name: Install appimagetool
+        if: runner.os == 'Linux'
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          sudo chmod +x /usr/local/bin/appimagetool
       - name: Package game
         run: >-
           ${{ matrix.python }} -I tools/package_build.py ${{ matrix.platform }}
@@ -101,6 +106,35 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: UltimateUJL-${{ matrix.platform }}
+          path: build/artifacts/*
+          if-no-files-found: error
+          retention-days: 90
+
+  macos-universal:
+    name: macos-universal
+    needs: desktop
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: UltimateUJL-macos-*
+          path: build/mac-parts
+      - name: Merge arm64 and x86_64 into one universal binary
+        run: |
+          mkdir -p build/universal
+          for arch in arm64 x64; do tar -xzf build/mac-parts/UltimateUJL-macos-$arch/*.tar.gz -C build/mac-parts/UltimateUJL-macos-$arch; done
+          lipo -create build/mac-parts/UltimateUJL-macos-arm64/UltimateUJL-macos-arm64/ujl \
+            build/mac-parts/UltimateUJL-macos-x64/UltimateUJL-macos-x64/ujl -output build/universal/ujl
+          lipo -archs build/universal/ujl | tee build/lipo.log
+          grep -qw arm64 build/lipo.log && grep -qw x86_64 build/lipo.log
+      - name: Package game
+        run: python3 -I tools/package_build.py macos-universal --build build/universal --revision "${{ github.sha }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UltimateUJL-macos-universal
           path: build/artifacts/*
           if-no-files-found: error
           retention-days: 90

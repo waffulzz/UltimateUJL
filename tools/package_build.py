@@ -1,5 +1,6 @@
 """Package explicit game binaries/bundles only; never include discs, saves, settings or build inputs."""
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +15,28 @@ def licenses(directory):
     directory.mkdir(parents=True, exist_ok=True)
     for name, source in [("SDL", "third_party/SDL/LICENSE.txt"), ("ImGui", "third_party/imgui/LICENSE.txt")]:
         shutil.copyfile(ROOT / source, directory / (name + ".txt"))
+
+
+def appimage(stage, binary, output, name, revision):
+    """Linux: an AppImage (type 2) built with appimagetool (APPIMAGETOOL, default: appimagetool on PATH)."""
+    appdir = stage / "UltimateUJL.AppDir"
+    (appdir / "usr/bin").mkdir(parents=True)
+    shutil.copy2(binary, appdir / "usr/bin/ujl")
+    (appdir / "usr/bin/ujl").chmod(0o755)
+    run = appdir / "AppRun"
+    run.write_text('#!/bin/sh\nHERE="$(dirname -- "$(readlink -f -- "$0")")"\nexec "$HERE/usr/bin/ujl" "$@"\n', encoding="utf-8")
+    run.chmod(0o755)
+    (appdir / "ujl.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Ultimate UJL\nComment=Um Jammer Lammy PC port\n"
+        "Exec=ujl\nIcon=ujl\nCategories=Game;\nTerminal=false\n", encoding="utf-8")
+    shutil.copyfile(ROOT / "assets/icon/ujl_256.png", appdir / "ujl.png")
+    shutil.copyfile(ROOT / "assets/icon/ujl_256.png", appdir / ".DirIcon")
+    licenses(appdir / "usr/share/licenses/ultimateujl")
+    result = output / (name + ".AppImage")
+    env = dict(os.environ, ARCH="x86_64", VERSION=revision[:12])
+    subprocess.run([os.environ.get("APPIMAGETOOL", "appimagetool"), "--appimage-extract-and-run", str(appdir), str(result)],
+                   check=True, env=env)
+    return result
 
 
 def package(platform, build, output, revision):
@@ -40,6 +63,8 @@ def package(platform, build, output, revision):
                 for p in sorted(stage.rglob("*")):
                     if p.is_file():
                         z.write(p, p.relative_to(stage).as_posix())
+        elif platform == "linux-x64":
+            result = appimage(stage, build / "ujl", output, name, revision)
         else:
             folder = stage / name; folder.mkdir()
             executable = "ujl.exe" if platform == "windows-x64" else "ujl"
@@ -55,7 +80,7 @@ def package(platform, build, output, revision):
                 "Run ujl and select your own JP disc image in the setup wizard.\n"
                 "The USA disc is optional and supplies English/censored assets. No disc assets are included.\n"
                 "Keep saves, score_traces and ujl.ini when replacing an older executable.\n"
-                "macOS builds are not notarized. Linux needs an OpenGL-capable desktop and audio drivers.\n",
+                "macOS builds are not notarized.\n",
                 encoding="utf-8")
             if platform == "windows-x64":
                 result = output / (name + ".zip")
@@ -80,7 +105,7 @@ def package(platform, build, output, revision):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("platform", choices=["windows-x64", "linux-x64", "macos-arm64", "macos-x64", "ios-arm64"])
+    p.add_argument("platform", choices=["windows-x64", "linux-x64", "macos-arm64", "macos-x64", "macos-universal", "ios-arm64"])
     p.add_argument("--build", type=Path, required=True)
     p.add_argument("--out", type=Path, default=Path("build/artifacts"))
     p.add_argument("--revision", default="local")

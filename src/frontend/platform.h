@@ -41,6 +41,11 @@ bool platform_can_pick_folders();
 
 #if !UJL_IOS
 inline std::string platform_data_dir() {
+    // An AppImage's own folder is a read-only mount: ujl.ini, saves and shots go to ~/.local/share/... instead.
+    if (SDL_getenv("APPIMAGE")) {
+        const char *pp = SDL_GetPrefPath("waffulzz", "UltimateUJL");
+        if (pp) return pp;
+    }
     const char *bp = SDL_GetBasePath();
     return bp ? bp : "";
 }

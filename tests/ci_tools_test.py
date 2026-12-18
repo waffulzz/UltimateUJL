@@ -97,10 +97,27 @@ class PackageTests(unittest.TestCase):
                 names = z.namelist()
                 self.assertTrue(any(n.endswith("/ujl.exe") for n in names))
                 self.assertFalse(any(n.endswith((".bin", ".ini", ".mcd")) for n in names))
-            for platform in ["linux-x64", "macos-arm64", "macos-x64"]:
+            for platform in ["macos-arm64", "macos-x64", "macos-universal"]:
                 artifact = packager.package(platform, build, output, "test")
                 with tarfile.open(artifact) as tf:
                     self.assertEqual(tf.getmember("UltimateUJL-" + platform + "/ujl").mode & 0o777, 0o755)
+
+    def test_linux_appimage_layout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); build = root / "build"; build.mkdir()
+            (build / "ujl").write_bytes(b"synthetic fixture"); (build / "disc.bin").write_bytes(b"x")
+            seen = {}
+            def fake_tool(cmd, check, env):
+                appdir = Path(cmd[-2]); seen["files"] = sorted(p.relative_to(appdir).as_posix() for p in appdir.rglob("*") if p.is_file())
+                seen["mode"] = (appdir / "AppRun").stat().st_mode & 0o777
+                Path(cmd[-1]).write_bytes(b"appimage")
+            with patch.object(packager.subprocess, "run", side_effect=fake_tool):
+                artifact = packager.package("linux-x64", build, root / "dist", "test")
+            self.assertEqual(artifact.name, "UltimateUJL-linux-x64.AppImage")
+            for need in ["AppRun", "ujl.desktop", "ujl.png", "usr/bin/ujl"]:
+                self.assertIn(need, seen["files"])
+            self.assertFalse(any(n.endswith(".bin") for n in seen["files"]))
+            self.assertEqual(seen["mode"], 0o755)
 
     def test_ipa_has_payload_and_rejects_disc_files(self):
         with tempfile.TemporaryDirectory() as temp:

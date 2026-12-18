@@ -7,8 +7,9 @@ the user's JP disc at runtime; the USA disc is optional. No build secret is need
 The **Playable builds** workflow runs on pushes to `main`, `v*` tags, or manually from Actions. It publishes:
 
 - Windows x64 ZIP (self-contained executable).
-- Linux x64 tar.gz.
-- macOS Apple Silicon and Intel tar.gz files, including a double-clickable launcher.
+- Linux x64 AppImage (user data goes to `~/.local/share/waffulzz/UltimateUJL/`, since the image is read-only).
+- macOS universal (arm64 + x86_64, merged with `lipo`) tar.gz with a double-clickable launcher. The per-architecture
+  `macos-arm64` / `macos-x64` artifacts are still uploaded, as inputs to the merge.
 - Physical-device iOS arm64 IPA, unsigned for the user's sideloading tool to sign.
 
 iOS builds are pinned to Xcode 27.2 / iOS 27.2 SDK (minimum supported OS 15.0), with replay Files import/export
