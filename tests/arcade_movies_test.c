@@ -105,35 +105,29 @@ int main(void) {
     present = false; assert(!arcade_movies_init() && !arcade_movies_ready());
     request(); assert(request().r[4] == 0x80058028);
     present = true; available[0] = false; assert(arcade_movies_init());
-    request(); assert(request().r[4] == 0x80058028);
-    assert(request().r[4] != 0x80058028); /* other clip remains usable */
-    /* All six TV-show movies, including AM03's 30-fps frame numbering, and both independent settings. */
+    request(); assert(request().r[4] != 0x80058028); /* absent NAMCO is skipped; ASOBI remains usable */
+    assert(request().r[4] == 0x80058028);
+    /* All eight movies (NAMCO, ASOBI and the six Joe Chin TV-show movies, including AM03's 30-fps frame
+       numbering) play in order from the single setting, then the native title. */
     available[0] = true;
     for (unsigned i = 2; i < 8; i++) available[i] = true;
-    assert(arcade_movies_init() && arcade_cutscenes_ready());
-    arcade_movies_set_enabled(false); arcade_cutscenes_set_enabled(true);
-    assert(arcade_cutscenes_enabled() && !arcade_movies_enabled());
-    assert(request().r[4] == 0x80058028);
-    for (unsigned i = 2; i < 8; i++) {
+    assert(arcade_movies_init() && arcade_movies_ready());
+    arcade_movies_set_enabled(true);
+    assert(request().r[4] == 0x80058028); /* startup */
+    for (unsigned i = 0; i < 8; i++) {
         c = request(); assert(c.r[4] != 0x80058028);
         assert(mem_r32(c.r[4] + 52) == 100 + lengths[i]);
         assert(mem_r32(c.r[5] + 8) == last_frames[i] - 1);
-        assert(mem_r16(c.r[4] + 10) == (i == 4 ? 118 : 105));
+        if (i >= 2) assert(mem_r16(c.r[4] + 10) == (i == 4 ? 118 : 105));
         assert(arcade_movies_sector(100, s) && arcade_disc_read_sector(starts[i], expected));
         assert(!memcmp(s + 16, expected + 16, sizeof s - 16));
     }
     assert(request().r[4] == 0x80058028);
-    arcade_cutscenes_set_enabled(false); assert(request().r[4] == 0x80058028);
-    assert(arcade_movies_init()); arcade_movies_set_enabled(true); arcade_cutscenes_set_enabled(true);
-    request();
-    for (unsigned i = 0; i < 8; i++) {
-        c = request(); assert(mem_r32(c.r[4] + 52) == 100 + lengths[i]);
-    }
-    assert(request().r[4] == 0x80058028);
-    /* One absent Joe movie falls back to the native title without hiding the remaining movies. */
-    available[4] = false; assert(arcade_movies_init() && arcade_cutscenes_ready());
-    arcade_movies_set_enabled(false); request();
-    assert(request().r[4] != 0x80058028 && request().r[4] != 0x80058028);
+    arcade_movies_set_enabled(false); assert(request().r[4] == 0x80058028);
+    /* One absent Joe movie is skipped without hiding the remaining movies. */
+    available[4] = false; assert(arcade_movies_init() && arcade_movies_ready());
+    arcade_movies_set_enabled(true); request();
+    for (unsigned i = 0; i < 7; i++) assert(request().r[4] != 0x80058028);
     assert(request().r[4] == 0x80058028);
     assert(request().r[4] != 0x80058028);
     free(g_ram); free(g_asset_ram);

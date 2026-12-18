@@ -15,7 +15,7 @@ static const char *const movie_paths[] = {
     "MOVIE/AM03.IKI", "MOVIE/AM04.IKI", "MOVIE/AM05.IKI", "MOVIE/AM06.IKI"
 };
 static Movie movies[8], playing;
-static atomic_bool enabled, cutscenes_enabled;
+static atomic_bool enabled;
 static bool title_seen;
 static unsigned next_movie;
 static uint32_t guest_descriptor, title_lba;
@@ -55,17 +55,14 @@ bool arcade_movies_init(void) {
     /* Volumes from the board's file descriptors: AM03 uses 118, the other Joe movies 105. */
     static const unsigned volumes[] = {120, 105, 105, 105, 118, 105, 105, 105};
     for (unsigned i = 0; i < 8; i++) find_movie(movie_paths[i], volumes[i], &movies[i]);
-    return arcade_movies_ready() || arcade_cutscenes_ready();
+    return arcade_movies_ready();
 }
-bool arcade_movies_ready(void) { return movies[0].sectors || movies[1].sectors; }
-void arcade_movies_set_enabled(bool value) { atomic_store(&enabled, value); }
-bool arcade_movies_enabled(void) { return atomic_load(&enabled); }
-bool arcade_cutscenes_ready(void) {
-    for (unsigned i = 2; i < 8; i++) if (movies[i].sectors) return true;
+bool arcade_movies_ready(void) {
+    for (unsigned i = 0; i < 8; i++) if (movies[i].sectors) return true;
     return false;
 }
-void arcade_cutscenes_set_enabled(bool value) { atomic_store(&cutscenes_enabled, value); }
-bool arcade_cutscenes_enabled(void) { return atomic_load(&cutscenes_enabled); }
+void arcade_movies_set_enabled(bool value) { atomic_store(&enabled, value); }
+bool arcade_movies_enabled(void) { return atomic_load(&enabled); }
 
 void hook_arcade_movie_request(CPU *c, uint32_t fn) {
     (void)fn;
@@ -79,12 +76,10 @@ void hook_arcade_movie_request(CPU *c, uint32_t fn) {
     if (preview && strlen(preview) == 3 && preview[0] == 'a' && preview[1] == 'm' &&
         preview[2] >= '1' && preview[2] <= '6') preview_slot = preview[2] - '1' + 2;
     bool attract = arcade_movies_enabled() && arcade_movies_ready();
-    bool joe = arcade_cutscenes_enabled() && arcade_cutscenes_ready();
-    if ((startup && preview_slot < 0) || (!attract && !joe)) return;
+    if ((startup && preview_slot < 0) || !attract) return;
     /* The board shows AM01..06 between attract demos. Retain the native startup and title between cycles. */
     unsigned playlist[9], count = 0;
-    if (attract) { playlist[count++] = 0; playlist[count++] = 1; }
-    if (joe) for (unsigned i = 2; i < 8; i++) playlist[count++] = i;
+    for (unsigned i = 0; i < 8; i++) if (movies[i].sectors) playlist[count++] = i; /* skip absent clips */
     playlist[count++] = 8; /* native title */
     unsigned slot = preview_slot >= 0 ? (unsigned)preview_slot : playlist[next_movie++ % count];
     if (slot == 8 || !movies[slot].sectors) return;

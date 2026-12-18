@@ -867,12 +867,13 @@ Build: `source tools/env.sh && bash tools/prepare.sh && cmake -S . -B build/cmak
   extended reads, toggle latching, stream isolation, invalid/missing media).
   Verified: both user-CD clips, full 60-second ASOBI playback and native return, Start skip, 1000-second idle
   rotation with intervening native title/demos, JP-only boot, synthetic tests, software and OpenGL smoke.
-- **Joe Chin cutscenes (done, arcade_movies.c, 2026-11-18)**: Settings > Discs > Joe Chin cutscenes in attract
-  loop (ini arcade_cutscenes, default off), independent of arcade_attract and requiring only the imported
-  arcade CD. The board menu's movie table at 8031b508 lists AM01..06; its attract sequence groups AM01/02,
+- **Joe Chin cutscenes (done, arcade_movies.c, 2026-11-18; merged into the attract movies option)**: part of
+  Settings > Discs > Arcade attract movies (ini arcade_attract; an old arcade_cutscenes=1 still turns it on),
+  requiring only the imported arcade CD. The board menu's movie table at 8031b508 lists AM01..06; its attract sequence groups AM01/02,
   AM03, AM04, AM05, AM06 with demos. These are TV-show movies in the attract sequence, not replacements for
   the console story movies. The port inserts the six, in order, at successive native idle movie slots and
-  retains the original title between cycles. With both settings on: NAMCO, ASOBI, AM01..06, native title.
+  retains the original title between cycles. With the setting on: NAMCO, ASOBI, AM01..06, native title;
+  absent clips are skipped.
   Native startup, story, playable demos and skip controls remain. Each missing/invalid movie falls back to
   the native title without disabling the other five. A setting change applies on the next movie request.
   Resolved descriptors use the board's movie volumes (AM01/02/04/05/06 105, AM03 118; ASOBI 105, NAMCO 120).
@@ -880,7 +881,7 @@ Build: `source tools/env.sh && bash tools/prepare.sh && cmake -S . -B build/cmak
   The other final frames are 1573, 1906, 2423, 2860, 3522. Extents are bounded to 65536 sectors (AM06 is 35270).
   XA/JOE1..6.XA are separate multi-channel menu/commentary banks, not the audio tracks of these movies;
   each IKI already includes its own synchronized file-1/channel-7 audio. Those standalone voice banks are
-  not used by this cutscene option. Dev: UJL_ARCADE_CUTSCENES=1; UJL_ARCADE_MOVIE=am1..am6 previews one movie
+  not used by this cutscene option. Dev: UJL_ARCADE_ATTRACT=1; UJL_ARCADE_MOVIE=am1..am6 previews one movie
   in the startup title slot. Both frontend and probe support these; the probe also needs UJL_ARCADE_CD.
   Verified all six imported movies through their exact final decoded frames and back to the native title,
   including AM03's 30-fps stream; on-screen AM01 playback and Start skip; synthetic independent-toggle,

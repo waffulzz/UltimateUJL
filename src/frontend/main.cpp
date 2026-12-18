@@ -1028,9 +1028,7 @@ int main(int argc, char **argv) {
     }
     arcade_movies_init();
     const char *attract_env = SDL_getenv("UJL_ARCADE_ATTRACT");
-    arcade_movies_set_enabled(attract_env ? SDL_atoi(attract_env) != 0 : ini_get("arcade_attract", "0") != "0");
-    const char *cutscenes_env = SDL_getenv("UJL_ARCADE_CUTSCENES");
-    arcade_cutscenes_set_enabled(cutscenes_env ? SDL_atoi(cutscenes_env) != 0 : ini_get("arcade_cutscenes", "0") != "0");
+    arcade_movies_set_enabled(attract_env ? SDL_atoi(attract_env) != 0 : ini_get("arcade_attract", "0") != "0" || ini_get("arcade_cutscenes", "0") != "0");   // arcade_cutscenes: the old separate option
     g_arcade_roms_path = g_discs.arcade_roms;
     if (!g_discs.arcade_roms.empty()) {
         if (arcade_audio_init(g_discs.arcade_roms.c_str())) fprintf(stderr, "arcade audio: verified sound ROMs loaded\n");
@@ -1722,32 +1720,20 @@ int main(int argc, char **argv) {
                 row("UJL NOW! ROM set", g_discs.arcade_roms, "Optional. Higher-quality arcade guitar sounds and PaRappa voice samples.");
                 ImGui::BeginDisabled(!arcade_movies_ready());
                 bool arcade_attract = arcade_movies_enabled();
-                if (ImGui::Checkbox("Arcade attract movies", &arcade_attract)) {
+                if (ImGui::Checkbox("Arcade attract movies (incl. Joe Chin cutscenes)", &arcade_attract)) {
                     arcade_movies_set_enabled(arcade_attract);
                     ini_set("arcade_attract", arcade_attract ? "1" : "0");
+                    ini_set("arcade_cutscenes", "0");   // folded into arcade_attract
                 }
                 if (ImGui::BeginItemTooltip()) {
-                    ImGui::TextUnformatted("Adds the arcade Namco logo and how-to-play movie to the idle loop.\n"
+                    ImGui::TextUnformatted("Adds the arcade Namco logo, how-to-play movie and the six Joe Chin TV-show\n"
+                                           "cutscenes to the idle loop.\n"
                                            "Changes apply to the next movie. Requires the imported arcade CD.");
                     ImGui::EndTooltip();
                 }
                 ImGui::EndDisabled();
                 if (!g_discs.arcade_cd.empty() && !arcade_movies_ready())
                     ImGui::TextWrapped("Arcade attract movies could not be loaded. Check the imported CD and restart the game.");
-                ImGui::BeginDisabled(!arcade_cutscenes_ready());
-                bool arcade_cutscenes = arcade_cutscenes_enabled();
-                if (ImGui::Checkbox("Joe Chin cutscenes in attract loop", &arcade_cutscenes)) {
-                    arcade_cutscenes_set_enabled(arcade_cutscenes);
-                    ini_set("arcade_cutscenes", arcade_cutscenes ? "1" : "0");
-                }
-                if (ImGui::BeginItemTooltip()) {
-                    ImGui::TextUnformatted("Plays the six arcade TV-show movies between idle demos.\n"
-                                           "Changes apply to the next movie. Requires the imported arcade CD.");
-                    ImGui::EndTooltip();
-                }
-                ImGui::EndDisabled();
-                if (!g_discs.arcade_cd.empty() && !arcade_cutscenes_ready())
-                    ImGui::TextWrapped("Joe Chin cutscenes could not be loaded. Check the imported CD and restart the game.");
                 ImGui::BeginDisabled(!arcade_audio_ready());
                 bool arcade_audio = arcade_audio_enabled();
                 if (ImGui::Checkbox("Arcade guitar and PaRappa audio", &arcade_audio)) {

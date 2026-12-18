@@ -26,7 +26,7 @@ the IPA has to be signed by your sideloading tool. More about the packages is in
 - **Required:** a disc image of Um Jammer Lammy, Japan (SCPS-18011). The game runs from this disc.
 - **Optional:** Um Jammer Lammy, USA (SCUS-94448). It adds the English title logo, menu text and tooltips, memory
   card messages and the English credits song, and the option of the USA versions of Stages 1, 5 and 6.
-- **Optional:** the UJL NOW! arcade CD and ROM set, for arcade extras (attract movies, cutscenes, restored
+- **Optional:** the UJL NOW! arcade CD and ROM set, for arcade extras (attract movies with Joe Chin cutscenes, restored
   Stage 1 song endings, arcade guitar sounds).
 
 Disc images are raw `.bin` or `.img` files; picking the `.cue` or `.ccd` next to one works too. On the first start

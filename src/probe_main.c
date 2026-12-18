@@ -291,7 +291,6 @@ int main(int argc, char **argv) {
     { extern bool arcade_disc_open(const char *); const char *cd = getenv("UJL_ARCADE_CD"); if (cd && !arcade_disc_open(cd)) rt_log("arcade cd: cannot open %s", cd); }
     arcade_movies_init();
     arcade_movies_set_enabled(getenv("UJL_ARCADE_ATTRACT") && atoi(getenv("UJL_ARCADE_ATTRACT")) != 0);
-    arcade_cutscenes_set_enabled(getenv("UJL_ARCADE_CUTSCENES") && atoi(getenv("UJL_ARCADE_CUTSCENES")) != 0);
     const char *arcade = getenv("UJL_ARCADE_ROMS");
     if (arcade && !arcade_audio_init(arcade)) { rt_log("arcade audio: %s", SDL_GetError()); return 1; }
     if (arcade && !arcade_stage1_init(arcade)) { rt_log("arcade Stage 1: %s", SDL_GetError()); return 1; }
