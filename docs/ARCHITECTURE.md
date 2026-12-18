@@ -846,9 +846,45 @@ Build: `source tools/env.sh && bash tools/prepare.sh && cmake -S . -B build/cmak
     `directory size / 20480 - 5` (JP 2043, USA 1964), so the USA stream is served from the JP file's start, its
     end-of-file sector repeats past its end, and the /S6 directory record reports the USA size. Not yet watched in
     game (the probe's menu timing kept landing in the attract loop instead of Stage 6 story).
-- Stage 1 versus/PaRappa restoration, UJL NOW! Joe Chin cutscenes.
-- Setting: play the UJL NOW! arcade attract movies (arcade CD MOVIE/*.IKI) in the attract loop (needs the
-  arcade CD image; off/absent = console attract).
+- Stage 1 versus/PaRappa restoration: complete; see the restoration notes below.
+- **Arcade attract movies (done, arcade_movies.c, 2026-11-18)**: Settings > Discs > Arcade attract movies
+  (ini arcade_attract, default off). The startup title stays native; subsequent title-movie slots rotate
+  MOVIE/NAMCO.IKI -> MOVIE/ASOBI.IKI -> native title. The arcade /TITLE.IKI and /LOGO.IKI are byte-identical to
+  the JP versions. MOVIE/AM01..06.IKI are Joe Chin TV-show movies, enabled separately below.
+  movie_request (80016334) takes a 56-byte file descriptor and a stream descriptor; hook only the menu's
+  title request (80058028/80058060, caller 801c7064). Arena copies supply a resolved CdFILE (+16=1, MSF +24,
+  byte size +28, absolute start/end LBA +48/+52), or the native resolver overwrites the extended extent.
+  Stream +8 is the end cue. The final repeated video headers provide the actual last frame (NAMCO 59, ASOBI 899);
+  movie_next_frame ends on frame > cue, so cue = last - 1. Native playback, audio, skip and cleanup stay in charge.
+  Stream sectors replace only bytes 16..2351 at the JP title's LBA; descriptor, XA-mode and completion checks
+  isolate the longer ASOBI stream from other console reads. Changes to the setting take effect at the next movie.
+  The menu's separate title timeline emits its own stop event around frame 150. menu_title_timeline_step
+  (801cac84@COMOD0.MEN) is held only for its title-thread caller (801c6d3c) while an arcade clip is active;
+  video decoding retains its real frame clock, and native skip and completion still run.
+  Each clip validates 320x240 IKI video and file-1/channel-7 XA; missing/invalid clips retain native playback.
+  Dev: UJL_ARCADE_ATTRACT=1 enables; UJL_ARCADE_MOVIE=namco/asobi previews that clip in the startup title slot.
+  Probe also needs UJL_ARCADE_CD. Synthetic checks: ujl_arcade_movies_test (selection, cues, header preservation,
+  extended reads, toggle latching, stream isolation, invalid/missing media).
+  Verified: both user-CD clips, full 60-second ASOBI playback and native return, Start skip, 1000-second idle
+  rotation with intervening native title/demos, JP-only boot, synthetic tests, software and OpenGL smoke.
+- **Joe Chin cutscenes (done, arcade_movies.c, 2026-11-18)**: Settings > Discs > Joe Chin cutscenes in attract
+  loop (ini arcade_cutscenes, default off), independent of arcade_attract and requiring only the imported
+  arcade CD. The board menu's movie table at 8031b508 lists AM01..06; its attract sequence groups AM01/02,
+  AM03, AM04, AM05, AM06 with demos. These are TV-show movies in the attract sequence, not replacements for
+  the console story movies. The port inserts the six, in order, at successive native idle movie slots and
+  retains the original title between cycles. With both settings on: NAMCO, ASOBI, AM01..06, native title.
+  Native startup, story, playable demos and skip controls remain. Each missing/invalid movie falls back to
+  the native title without disabling the other five. A setting change applies on the next movie request.
+  Resolved descriptors use the board's movie volumes (AM01/02/04/05/06 105, AM03 118; ASOBI 105, NAMCO 120).
+  AM03 is 30 fps: 33570 sectors, last frame 6709; duration cannot be inferred from a 15-fps movie formula.
+  The other final frames are 1573, 1906, 2423, 2860, 3522. Extents are bounded to 65536 sectors (AM06 is 35270).
+  XA/JOE1..6.XA are separate multi-channel menu/commentary banks, not the audio tracks of these movies;
+  each IKI already includes its own synchronized file-1/channel-7 audio. Those standalone voice banks are
+  not used by this cutscene option. Dev: UJL_ARCADE_CUTSCENES=1; UJL_ARCADE_MOVIE=am1..am6 previews one movie
+  in the startup title slot. Both frontend and probe support these; the probe also needs UJL_ARCADE_CD.
+  Verified all six imported movies through their exact final decoded frames and back to the native title,
+  including AM03's 30-fps stream; on-screen AM01 playback and Start skip; synthetic independent-toggle,
+  playlist, volume, missing-file and sector-isolation cases; software/OpenGL disc-free smoke.
 - Uncapped framerate: the game logic stays at its native tick. Rendering above 60 fps needs interpolation
   between consecutive frames' primitive lists (match prims frame to frame, lerp vertices), with a fallback
   to plain 60 when matching fails. Research item: may not be clean for every scene.

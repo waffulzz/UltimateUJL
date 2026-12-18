@@ -45,6 +45,9 @@
 800178b0  fever_check                 # last 8 ring slots vs each fever code at a slot boundary
 
 # ---- movies
+80016334  movie_request                # queues native IKI file/stream descriptors
+8001b678  movie_frame_get              # decoded video frame number; also drives the title's animation timeline
+801cac84@COMOD0.MEN menu_title_timeline_step # menu event timeline; title animation has its own movie stop cue
 80030694  StSetStream
 8001688c  movie_loop
 800169ac  movie_next_frame

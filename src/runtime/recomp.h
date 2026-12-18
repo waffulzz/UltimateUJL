@@ -195,6 +195,8 @@ void gte_store_sxy(CPU *c, uint32_t ea, int reg); /* SWC2 of SXY0-2/SXYP: store 
 void hook_trace_text(CPU *c, uint32_t fn);
 void hook_caption_clock(CPU *c, uint32_t fn);
 void hook_default_language(CPU *c, uint32_t fn);
+void hook_arcade_movie_request(CPU *c, uint32_t fn);
+int filter_arcade_title_timeline(CPU *c, uint32_t fn);
 void hle_vsync_wait(CPU *c, uint32_t counter_addr, uint32_t fn_clearpad, uint32_t fn_clearrcnt);
 void hle_spu_set_transfer_addr(CPU *c);
 void hook_force_rating(CPU *c, uint32_t fn);

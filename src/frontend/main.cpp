@@ -6,6 +6,7 @@
 #include "score_delta.h"
 #include "arcade_audio.h"
 #include "arcade_stage1.h"
+#include "arcade_movies.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -389,7 +390,7 @@ static void replay_dialog_tick(SDL_Window *win) {
 #endif
 
 // ---------------------------------------------------------------- discs (settings "Discs" section)
-static std::string g_jp_disc_path, g_usa_disc_path, g_arcade_roms_path;   // paths opened this session
+static std::string g_jp_disc_path, g_usa_disc_path, g_arcade_roms_path, g_arcade_cd_path;   // paths opened this session
 static DiscSetup g_discs;                              // what ujl.ini lists (the wizard may change it mid-session)
 
 // ---------------------------------------------------------------- input
@@ -898,7 +899,8 @@ int main(int argc, char **argv) {
         } else
             fprintf(stderr, "usa disc: %s (Japanese title logo and menus)\n", usa.empty() ? "not imported" : "missing");
     }
-    if (!g_discs.arcade_cd.empty()) {   // its Stage 1 song XA supplies the restored modes' song endings
+    g_arcade_cd_path = g_discs.arcade_cd;
+    if (!g_discs.arcade_cd.empty()) {
         if (file_exists(g_discs.arcade_cd) && arcade_disc_open(g_discs.arcade_cd.c_str()))
             fprintf(stderr, "arcade cd: %s\n", g_discs.arcade_cd.c_str());
         else fprintf(stderr, "arcade cd: %s (missing)\n", g_discs.arcade_cd.c_str());
@@ -1024,6 +1026,11 @@ int main(int argc, char **argv) {
     int ui_frames = 0;
 
     bool running = true;
+    arcade_movies_init();
+    const char *attract_env = SDL_getenv("UJL_ARCADE_ATTRACT");
+    arcade_movies_set_enabled(attract_env ? SDL_atoi(attract_env) != 0 : ini_get("arcade_attract", "0") != "0");
+    const char *cutscenes_env = SDL_getenv("UJL_ARCADE_CUTSCENES");
+    arcade_cutscenes_set_enabled(cutscenes_env ? SDL_atoi(cutscenes_env) != 0 : ini_get("arcade_cutscenes", "0") != "0");
     // Hitch breakdown (performance details or UJL_FPS_STATS): where a UI frame longer than 40 ms spent its time.
     // UJL_GPU_SYNC=1 also waits for the GPU (glFinish) after the replay and after the UI draw, so "gpu-replay" and
     // "gpu-ui" are GPU time (a stand-in where Instruments' GPU trace isn't available; it costs throughput).
@@ -1553,8 +1560,8 @@ int main(int argc, char **argv) {
                 row("Japan (SCPS-18011)", g_discs.jp, "Required. The game itself runs from this disc.");
                 row("USA (SCUS-94448)", g_discs.usa, "Optional. Adds the English title logo, English menu text and tooltips,\n"
                                                      "English memory card messages, and the English credits song.");
-                row("UJL NOW! arcade CD", g_discs.arcade_cd, "Optional. Arcade attract movies, Joe Chin cutscenes and Stage 1\n"
-                                                             "versus content (coming soon).");
+                row("UJL NOW! arcade CD", g_discs.arcade_cd, "Optional. Arcade attract movies, Joe Chin cutscenes,\n"
+                                                             "and restored Stage 1 song endings.");
                 row("UJL NOW! ROM set", g_discs.arcade_roms, "Optional. Higher-quality arcade guitar sounds and PaRappa voice samples.");
                 ImGui::BeginDisabled(!arcade_audio_ready());
                 bool arcade_audio = arcade_audio_enabled();
@@ -1566,7 +1573,8 @@ int main(int argc, char **argv) {
                 if (!g_discs.arcade_roms.empty() && !arcade_audio_ready())
                     ImGui::TextWrapped("Arcade sound ROMs could not be loaded. Check the imported set and restart the game.");
                 if (ImGui::Button("Manage discs...") && !wizard_active()) wizard_open(false, g_discs);
-                if (g_discs.jp != g_jp_disc_path || g_discs.usa != g_usa_disc_path || g_discs.arcade_roms != g_arcade_roms_path)
+                if (g_discs.jp != g_jp_disc_path || g_discs.usa != g_usa_disc_path || g_discs.arcade_roms != g_arcade_roms_path ||
+                    g_discs.arcade_cd != g_arcade_cd_path)
                     ImGui::TextColored(ImVec4(0.95f, 0.8f, 0.35f, 1), "Restart the game to use the new discs.");
             }
             ImGui::SeparatorText("Memory card");
@@ -1713,6 +1721,34 @@ int main(int argc, char **argv) {
         int fbw, fbh;
         SDL_GetWindowSizeInPixels(win, &fbw, &fbh);
         bind_window_fb();
+                ImGui::BeginDisabled(!arcade_movies_ready());
+                bool arcade_attract = arcade_movies_enabled();
+                if (ImGui::Checkbox("Arcade attract movies", &arcade_attract)) {
+                    arcade_movies_set_enabled(arcade_attract);
+                    ini_set("arcade_attract", arcade_attract ? "1" : "0");
+                }
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("Adds the arcade Namco logo and how-to-play movie to the idle loop.\n"
+                                           "Changes apply to the next movie. Requires the imported arcade CD.");
+                    ImGui::EndTooltip();
+                }
+                ImGui::EndDisabled();
+                if (!g_discs.arcade_cd.empty() && !arcade_movies_ready())
+                    ImGui::TextWrapped("Arcade attract movies could not be loaded. Check the imported CD and restart the game.");
+                ImGui::BeginDisabled(!arcade_cutscenes_ready());
+                bool arcade_cutscenes = arcade_cutscenes_enabled();
+                if (ImGui::Checkbox("Joe Chin cutscenes in attract loop", &arcade_cutscenes)) {
+                    arcade_cutscenes_set_enabled(arcade_cutscenes);
+                    ini_set("arcade_cutscenes", arcade_cutscenes ? "1" : "0");
+                }
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("Plays the six arcade TV-show movies between idle demos.\n"
+                                           "Changes apply to the next movie. Requires the imported arcade CD.");
+                    ImGui::EndTooltip();
+                }
+                ImGui::EndDisabled();
+                if (!g_discs.arcade_cd.empty() && !arcade_cutscenes_ready())
+                    ImGui::TextWrapped("Joe Chin cutscenes could not be loaded. Check the imported CD and restart the game.");
         if (hid_w) {
             static GLuint hid_fbo, hid_rb;
             fbw = hid_w; fbh = hid_h;

@@ -118,7 +118,7 @@ bool aux_disc_read_file(const char *path, uint8_t **data, uint32_t *size) { retu
 bool aux_disc_find_file(const char *path, uint32_t *lba, uint32_t *size) { return aux_disc.f && img_find_file(&aux_disc, path, lba, size); }
 bool aux_disc_read_sector(uint32_t lba, uint8_t out[2352]) { return img_read_sector(&aux_disc, lba, out); }
 
-/* UJL NOW! arcade CD (raw image the setup wizard imported): asset source only (its Stage 1 song XA) */
+/* UJL NOW! arcade CD (raw image the setup wizard imported): asset source for song endings and attract movies. */
 bool arcade_disc_open(const char *path) { return img_open(&arcade_disc, path); }
 bool arcade_disc_ready(void) { return arcade_disc.f != NULL; }
 bool arcade_disc_find_file(const char *path, uint32_t *lba, uint32_t *size) { return arcade_disc.f && img_find_file(&arcade_disc, path, lba, size); }

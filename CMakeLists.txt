@@ -54,6 +54,7 @@ set(RUNTIME_SOURCES
   src/runtime/asset_zip.c
   src/runtime/asset_memory.c
   src/runtime/arcade_media.c
+  src/runtime/arcade_movies.c
   src/runtime/arcade_audio.c
   src/runtime/arcade_stage1.c
   src/runtime/arcade_stage1_play.c
@@ -127,6 +128,9 @@ if(NOT UJL_IOS)
   add_executable(ujl_arcade_stage1_test EXCLUDE_FROM_ALL tests/arcade_stage1_test.c)
   target_link_libraries(ujl_arcade_stage1_test PRIVATE runtime)
   target_compile_options(ujl_arcade_stage1_test PRIVATE -UNDEBUG)
+  add_executable(ujl_arcade_movies_test EXCLUDE_FROM_ALL tests/arcade_movies_test.c src/runtime/arcade_movies.c src/runtime/asset_memory.c)
+  target_include_directories(ujl_arcade_movies_test PRIVATE src/runtime)
+  target_compile_options(ujl_arcade_movies_test PRIVATE -UNDEBUG)
 endif()
 
 # Dear ImGui (vendored)
