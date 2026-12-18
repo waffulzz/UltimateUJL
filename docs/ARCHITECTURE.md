@@ -910,6 +910,52 @@ Build: `source tools/env.sh && bash tools/prepare.sh && cmake -S . -B build/cmak
   SO_NOSIGPIPE, Linux sends with MSG_NOSIGNAL). ujl_discord_test (CI on all three desktop OSes) runs a fake
   Discord: on POSIX at discord-ipc-0 in a temp XDG_RUNTIME_DIR/TMPDIR, so the real search is exercised; on
   Windows at a private pipe named by UJL_DISCORD_IPC_PATH (the real Discord may hold discord-ipc-0).
+- **Fullscreen setting (done, src/frontend/main.cpp; user request 2026-11-26)**: Settings > Display "Fullscreen
+  (F11)", ini `fullscreen` (desktop only; iOS windows are always fullscreen). `set_fullscreen` saves it and calls
+  SDL_SetWindowFullscreen (borderless desktop mode). F11 (the existing hotkey, wizard and game loops) goes through
+  the same function. `fullscreen_event` follows SDL_EVENT_WINDOW_ENTER/LEAVE_FULLSCREEN, so the window manager
+  (macOS green button, tiling WMs) keeps the setting in sync too. Applied at window creation, before the wizard.
+  `--fullscreen` works as before and isn't saved. UJL_SCRIPT and UJL_SCRIPT_HIDDEN runs ignore the saved setting
+  so shots keep a known size. Checked: a pad A press on the checkbox logs "fullscreen: on"/"off"; fullscreen=1 in
+  ujl.ini starts at 3440x1440.
+- **Controller navigation of the settings window and setup wizard (done, main.cpp/discs.cpp; 2026-11-26)**:
+  `menu_nav_init` turns on ImGuiConfigFlags_NavEnableGamepad for good, with the SDL3 backend in GamepadMode_AutoAll
+  (any controller navigates; the default AutoFirst only reads the first one opened). D-pad/left stick move,
+  A/Cross activates, B/Circle cancels (fixed: ImGui's ConfigNavSwapGamepadButtons stays off whatever "Confirm with
+  Cross" says). Pitfalls:
+  - ImGui only activates under a *visible* nav cursor, and the cursor only shows after a direction press. A
+    controller press while a menu is open sets `g_nav_reveal`, applied after NewFrame (`menu_nav_new_frame`), so
+    the first A press reveals the cursor instead of pressing an unseen item. The wizard shows it from the start
+    when a controller is connected.
+  - Holding Square (FaceLeft) starts ImGui's window switcher and focuses a window. Square is a note button, so
+    `GImGui->ConfigNavWindowingWithGamepad = false` (needs imgui_internal.h).
+  - B/Circle doesn't close windows in ImGui. The settings window closes on B or Start when it has focus, nothing is
+    active and no popup was open *last* frame. By the time the window code runs, NavUpdate has already closed the
+    combo list that this B was meant for. The wizard does the same for Back (Cancel on Manage discs' first page;
+    nothing on the first run's first page, where it would quit).
+  - Opening: Guide, or Start while Select is held (SDL_EVENT_GAMEPAD_BUTTON_DOWN, so Select-then-Start only; on
+    Windows XInput pads SDL often never reports Guide). Open but unfocused: Guide focuses it; focused: closes it.
+  - Routing: `menu_pad` = settings/wizard open and an ImGui window had nav focus last frame (or a focus request
+    is pending this frame). Then `poll_ports` leaves the controllers out of `game_ports`, and the pause menu
+    ignores input. When `menu_pad` ends, buttons still held go into PauseMenu::blocked/blocked2 until released, so
+    the closing B never reaches the game. Clicking the game picture unfocuses ImGui and gives the pads back. The
+    keyboard is unchanged (keyboard nav stays off in game, so arrows still play while the window is open). The
+    "Held" line in Controllers now shows the raw input (`ports`), since the game sees nothing while the menu has
+    focus.
+  - Wizard: the "page" child is ImGuiChildFlags_NavFlattened, so the d-pad crosses between page and footer
+    buttons. `W.focus` puts nav focus on Next/Start game/Save (SetKeyboardFocusHere before it; buttons aren't
+    Inputable, so it focuses without pressing) on opening and after each page change, or on Back after going back.
+    Plus SetItemDefaultFocus for the first frame, so the window's nav init doesn't land on Quit.
+  - Still needs a mouse/keyboard: the OS file pickers (Choose.../Change.../Choose folder..., memory card import)
+    and the Discord Application ID text field. With the discs next to the game (or already in ujl.ini), the whole
+    first run is reachable by controller alone.
+  - Tests: UJL_SCRIPT `pad:<button>` (a b x y back guide start l3 r3 lb rb up down left right) presses it on an SDL
+    virtual gamepad (`vpad_attach`: 15 buttons, stick axes only, since a virtual trigger axis rests at half travel
+    and would hold L2/R2). UJL_SETUP_PAD="a,a,b,..." drives the wizard the same way, one press every 40 frames,
+    with shots/setup_pad_N.bmp before each. Run them from a scratch folder with a copy of the exe: the wizard's
+    Start game writes that folder's ujl.ini. Checked: wizard Welcome -> JP -> optional -> B back -> ... -> Start
+    game, all by pad. In game (intro movie at 20 s): Start with no menu advances the movie. Start while the
+    settings window has focus (it closes the window) doesn't. B to close at 19 s, then Start at 20 s, advances it.
 - **UJL NOW! import in the setup wizard + arcade audio (user request 2026-11-15)**: the disc import step also accepts
   the UJL NOW! arcade CD image (CloneCD .img/.ccd) and ROM set. When imported, all of Lammy's guitar sounds and
   PaRappa's voice lines are replaced with the arcade versions (much higher quality than the PS1 samples). Needs:

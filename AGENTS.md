@@ -115,7 +115,10 @@ Windows): handshake, ping, activity updates from synthetic RAM, clear + close at
   (crf ~29 for a 3-minute stage).
 - **Frontend scripts** (the real hardware renderer): `UJL_SCRIPT=file`, with lines
   `<sec> <button>|shot|burst N|overlay|quit` (`overlay` toggles the F1 settings window; `p2:<button>` presses on
-  controller port 2 and plugs a pad in there for the run, like the probe's `-press T:p2:BTN`).
+  controller port 2 and plugs a pad in there for the run, like the probe's `-press T:p2:BTN`; `pad:<button>`
+(a b x y back guide start up down left right ...) presses it on a virtual SDL gamepad, which the menus' controller
+navigation sees too). `UJL_SETUP_PAD="a,a,b"` drives the setup wizard with that pad (shots/setup_pad_N.bmp); run
+it from a scratch folder with a copy of the exe, since finishing the wizard writes that folder's ujl.ini.
   Shots go to `build/cmake/shots/hw_vNNNNN.bmp`. Related variables: `UJL_SCRIPT_ASPECT` (0 4:3 … 3 21:9, 5 auto),
   `UJL_SCRIPT_UNLOCK=1`, `UJL_SCRIPT_CARD`, `UJL_SCRIPT_HIDDEN=WxH`. Confirm-with-Cross is on by default, so menus take
   `cross`.

@@ -358,6 +358,10 @@ enum { PAGE_WELCOME, PAGE_JP, PAGE_OPTIONAL, PAGE_SUMMARY };
 static struct Wizard {
     bool active = false, first_run = false;
     int page = 0;
+    // Controller navigation: which footer button takes focus on the next draw (on opening and after a page change),
+    // and whether a combo/edit was busy last frame (its B mustn't also go back a page).
+    enum { FOCUS_NONE, FOCUS_PRIMARY, FOCUS_BACK } focus = FOCUS_PRIMARY;
+    bool nav_busy = false;
     DiscSetup s, start;
     std::string msg[SLOT_COUNT];
     bool msg_err[SLOT_COUNT] = {};
@@ -632,9 +636,13 @@ WizardResult wizard_draw(SDL_Window *win) {
         uint64_t total = g_import->total.load(), bytes = g_import->bytes.load();
         ImGui::ProgressBar(total ? (float)((double)bytes / total) : 0.0f);
     }
+    // B/Circle: back a page, or (Manage discs, first page) close. Not on the first run's first page: it would quit.
+    const bool pad_back = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !g_import && !W.nav_busy &&
+                          !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
     ImGui::BeginDisabled(g_import != nullptr);
     float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2;
-    ImGui::BeginChild("page", ImVec2(0, -footer));
+    // flattened: the d-pad moves straight between the page's buttons and the footer's
+    ImGui::BeginChild("page", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
     const int first_page = W.first_run ? PAGE_WELCOME : PAGE_JP;
     char step[48];
     SDL_snprintf(step, sizeof step, "Step %d of 3", W.page);
@@ -729,19 +737,30 @@ WizardResult wizard_draw(SDL_Window *win) {
     ImGui::EndChild();
     ImGui::Separator();
     WizardResult res = WIZ_RUNNING;
+    const int focus = W.focus;
+    W.focus = Wizard::FOCUS_NONE;
+    auto go_back = [&]() {
+        W.page--;
+        W.focus = W.page > first_page ? Wizard::FOCUS_BACK : Wizard::FOCUS_PRIMARY;
+    };
     if (W.page > first_page) {
-        if (big_button("Back")) W.page--;
+        if (focus == Wizard::FOCUS_BACK) ImGui::SetKeyboardFocusHere();
+        if (big_button("Back") || pad_back) go_back();
     } else if (W.first_run) {
         if (big_button("Quit")) res = WIZ_QUIT;
-    } else if (big_button("Cancel")) open = false;
+    } else if (big_button("Cancel") || pad_back) open = false;
     ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - fs * 9);
+    // SetKeyboardFocusHere only moves the nav focus to a button (pressing it takes A/Cross)
+    if (focus == Wizard::FOCUS_PRIMARY) ImGui::SetKeyboardFocusHere();
     if (W.page < PAGE_SUMMARY) {
-        if (big_button("Next", W.page != PAGE_JP || !W.s.jp.empty())) W.page++;
+        if (big_button("Next", W.page != PAGE_JP || !W.s.jp.empty())) { W.page++; W.focus = Wizard::FOCUS_PRIMARY; }
     } else if (big_button(W.first_run ? "Start game" : "Save", !W.s.jp.empty())) {
         wizard_finish();
         res = WIZ_DONE;
     }
+    if (focus == Wizard::FOCUS_PRIMARY) ImGui::SetItemDefaultFocus();   // the window's first frame: not Quit/Cancel
     ImGui::EndDisabled();
+    W.nav_busy = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) || ImGui::IsAnyItemActive();
     ImGui::End();
     if (!open) { W.active = false; return WIZ_CLOSED; }
     if (res == WIZ_QUIT) W.active = false;

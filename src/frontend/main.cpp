@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // ImGuiContext::ConfigNavWindowingWithGamepad
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
 #include "gl_funcs.h"
@@ -114,19 +115,51 @@ static void discord_load_settings() {
 // runs, UJL_SCRIPT_CARD picks the memory card file (default script_card.mcd, never the player's card),
 // UJL_SCRIPT_ASPECT the aspect index (not saved) and UJL_SCRIPT_UNLOCK=1 unlocks all stages. "overlay" toggles the
 // settings window (F1). "p2:<button>" presses a button on controller port 2; a script that has any connects a pad
-// there for the whole run.
-struct ScriptEv { int vblank; int kind; uint16_t bit; }; // kind 0 button, 1 shot, 2 quit, 3 settings overlay, 4/5 pause, 6 port 2 button
+// there for the whole run. "pad:<button>" (a b x y back guide start l3 r3 lb rb up down left right) presses a button
+// on a virtual SDL gamepad, which the menus' gamepad navigation and the game both see like a real controller.
+struct ScriptEv { int vblank; int kind; uint16_t bit; }; // kind 0 button, 1 shot, 2 quit, 3 settings overlay, 4/5 pause, 6 port 2 button, 7 virtual pad
 static std::vector<ScriptEv> g_script;
 static std::atomic<int> g_shot_req{-1};
 static std::atomic<bool> g_script_quit{false};
 static std::atomic<int> g_script_overlay{0};   // pending settings-overlay toggles
 static std::atomic<uint16_t> g_script_held{0}, g_script_held2{0};
-static bool g_script_p2;
+static std::atomic<uint16_t> g_script_vpad{0};   // SDL_GamepadButton bits held on the virtual pad
+static bool g_script_p2, g_script_uses_vpad;
 static std::atomic<int> g_script_pause_ms{0}, g_script_pause_again{0};
 static uint16_t script_btn(const char *n) {
     static const char *names[] = {"select","l3","r3","start","up","right","down","left","l2","r2","l1","r1","triangle","circle","cross","square"};
     for (int i = 0; i < 16; i++) if (!strcmp(n, names[i])) return (uint16_t)(1u << i);
     return 0;
+}
+// SDL_GamepadButton order (SOUTH ... DPAD_RIGHT), as bits for the virtual pad
+static uint16_t vpad_btn(const char *n) {
+    static const char *names[] = {"a","b","x","y","back","guide","start","l3","r3","lb","rb","up","down","left","right"};
+    for (int i = 0; i < 15; i++) if (!strcmp(n, names[i])) return (uint16_t)(1u << i);
+    return 0;
+}
+// A virtual SDL gamepad for scripted tests of controller navigation (UJL_SCRIPT "pad:" lines, UJL_SETUP_PAD).
+// Sticks only, no trigger axes: a virtual trigger rests at half travel, which would hold L2/R2.
+static SDL_Joystick *g_vpad;
+static void vpad_attach() {
+    if (g_vpad) return;
+    SDL_VirtualJoystickDesc d;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.nbuttons = 15;
+    d.naxes = 4;
+    d.button_mask = (1u << 15) - 1;
+    d.axis_mask = (1u << SDL_GAMEPAD_AXIS_LEFTX) | (1u << SDL_GAMEPAD_AXIS_LEFTY) | (1u << SDL_GAMEPAD_AXIS_RIGHTX) | (1u << SDL_GAMEPAD_AXIS_RIGHTY);
+    d.name = "UJL script pad";
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+    g_vpad = id ? SDL_OpenJoystick(id) : nullptr;
+    fprintf(stderr, "script: virtual pad %s\n", g_vpad ? "attached" : SDL_GetError());
+}
+static void vpad_set(uint16_t held) {
+    static uint16_t last;
+    if (!g_vpad || held == last) return;
+    for (int b = 0; b < 15; b++)
+        if ((held ^ last) & (1u << b)) SDL_SetJoystickVirtualButton(g_vpad, b, (held >> b) & 1);
+    last = held;
 }
 static bool script_load(const char *path) {
     FILE *f = fopen(path, "r");
@@ -148,6 +181,10 @@ static bool script_load(const char *path) {
                 g_script.push_back({vb, 6, script_btn(name + 3)});
                 g_script_p2 = true;
             }
+            else if (!strncmp(name, "pad:", 4) && vpad_btn(name + 4)) {
+                g_script.push_back({vb, 7, vpad_btn(name + 4)});
+                g_script_uses_vpad = true;
+            }
             else if (uint16_t b = script_btn(name)) g_script.push_back({vb, 0, b});
         }
     fclose(f);
@@ -155,8 +192,9 @@ static bool script_load(const char *path) {
     return true;
 }
 static uint16_t script_vblank(int vb) {
-    uint16_t held = 0, held2 = 0;
+    uint16_t held = 0, held2 = 0, vpad = 0;
     for (const ScriptEv &e : g_script) {
+        if (e.kind == 7 && vb >= e.vblank && vb < e.vblank + 6) vpad |= e.bit;
         if (e.kind == 0 && vb >= e.vblank && vb < e.vblank + 6) held |= e.bit;
         else if (e.kind == 6 && vb >= e.vblank && vb < e.vblank + 6) held2 |= e.bit;
         else if (e.kind == 1 && vb == e.vblank) g_shot_req = vb;
@@ -168,6 +206,7 @@ static uint16_t script_vblank(int vb) {
         }
     }
     g_script_held2 = held2;
+    g_script_vpad = vpad;
     return held;
 }
 
@@ -184,6 +223,7 @@ struct Settings {
     bool thin_fix = true;  // widen sub-pixel-thin 3D triangles to a native pixel
     int  aspect = 0;       // 0 4:3, 1 16:9, 2 16:10, 3 21:9, 4 32:9, 5 auto (window)
     bool stretch_ui = false;
+    bool fullscreen = false;  // desktop: ini fullscreen, kept in sync with F11 and the window manager
     bool perf = false;     // FPS line + ujl.log: frame times, renderer replay time, recorder drops (once a second)
     int  touch = TOUCH_NEVER; // on-screen controller: TOUCH_AUTO (no controller connected), TOUCH_ALWAYS, TOUCH_NEVER
     int  touch_layout = 0;    // 0: the picture fills the screen, buttons over it; 1: the picture fits between the buttons
@@ -430,9 +470,9 @@ static bool p2_assigned() {
 }
 
 // Buttons held per port (active high).
-static void poll_ports(bool keyboard, uint16_t held[2]) {
+static void poll_ports(bool keyboard, uint16_t held[2], bool pads = true) {
     held[0] = held[1] = 0;
-    for (size_t i = 0; i < g_pads.size(); i++) held[pad_port(i)] |= pad_held(g_pads[i]);
+    for (size_t i = 0; pads && i < g_pads.size(); i++) held[pad_port(i)] |= pad_held(g_pads[i]);
     if (keyboard) held[keyboard_port()] |= keyboard_held();
 }
 
@@ -646,6 +686,57 @@ static void imgui_process_event(const SDL_Event &e) {
     ImGui_ImplSDL3_ProcessEvent(&e);
 }
 
+// ---------------------------------------------------------------- controller navigation of the menus
+// ImGui's gamepad navigation drives the settings window and the disc wizard: d-pad/left stick move, A/Cross
+// activates, B/Circle backs out (closes the settings window, goes back a wizard page), Start closes the settings
+// window. Guide (PS/Xbox/Home button), or Start while Select is held, opens the settings window, focuses it when it
+// is open without focus, and closes it otherwise. While a menu has focus the game gets no controller input, and
+// buttons still held when it loses focus stay blocked until released (PauseMenu::blocked), so the B that closed the
+// window doesn't also reach the game.
+static bool g_menu_nav_focus;   // last UI frame: an ImGui window had navigation focus
+static bool g_menu_focus_req;   // focus the settings window when it's next drawn
+static bool g_nav_reveal;       // a controller was used: show the nav cursor after this frame's NewFrame
+static void menu_nav_init() {
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    // Holding Square (FaceLeft) would start ImGui's window switcher and pull focus into the settings window: Square
+    // is a note button, and with the window open beside the game a song mustn't do that.
+    GImGui->ConfigNavWindowingWithGamepad = false;
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);   // any connected controller navigates
+}
+static void menu_nav_event(const SDL_Event &e, bool menus_open) {
+    if (!menus_open) return;
+    // Shown only from the next frame on: ImGui activates only under a visible cursor, so a first A/Cross press
+    // reveals where the cursor is instead of pressing whatever it happens to sit on.
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_nav_reveal = true;
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis <= SDL_GAMEPAD_AXIS_LEFTY && std::abs((int)e.gaxis.value) > 16000)
+        g_nav_reveal = true;
+}
+static void menu_nav_new_frame() {
+    if (!g_nav_reveal) return;
+    ImGui::SetNavCursorVisible(true);
+    g_nav_reveal = false;
+}
+
+// ---------------------------------------------------------------- fullscreen (desktop)
+// ini fullscreen: borderless fullscreen on the window's display. The settings checkbox, F11 and the window manager
+// (macOS's green button, a tiling WM) all end up in the SDL fullscreen events, which keep the setting in sync.
+static void set_fullscreen(SDL_Window *win, bool on) {
+    if (UJL_IOS) return;   // always fullscreen there
+    g_set.fullscreen = on;
+    ini_set("fullscreen", on ? "1" : "0");
+    if (!SDL_SetWindowFullscreen(win, on)) fprintf(stderr, "fullscreen: %s\n", SDL_GetError());
+}
+static void fullscreen_event(SDL_Window *win, const SDL_Event &e) {
+    if (UJL_IOS) return;
+    if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F11 && !e.key.repeat)
+        set_fullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
+    if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+        bool on = e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+        fprintf(stderr, "fullscreen: %s\n", on ? "on" : "off");
+        if (on != g_set.fullscreen) { g_set.fullscreen = on; ini_set("fullscreen", on ? "1" : "0"); }
+    }
+}
+
 // UJL_GL_CHECK=1 (with hw_renderer.cpp's): report GL errors per step of the frame loop.
 static void gl_check_main(const char *where) {
     static int on = -1;
@@ -687,26 +778,49 @@ static bool run_setup_wizard(SDL_Window *win, const DiscSetup &start) {
         }
     }
     const bool shots = getenv("UJL_SETUP_SHOTS") != nullptr;
+    // Dev: UJL_SETUP_PAD="a,a,b,..." presses those buttons (vpad_btn names) on a virtual gamepad, one every 40 frames,
+    // saving shots/setup_pad_N.bmp before each press and after the last; quits 60 frames later if still open.
+    std::vector<uint16_t> pad_steps;
+    if (const char *ps = getenv("UJL_SETUP_PAD")) {
+        std::string all = ps;
+        for (size_t a = 0; a < all.size();) {
+            size_t b = all.find(',', a);
+            if (b == std::string::npos) b = all.size();
+            if (uint16_t bit = vpad_btn(all.substr(a, b - a).c_str())) pad_steps.push_back(bit);
+            a = b + 1;
+        }
+        vpad_attach();
+    }
+    SDL_UpdateGamepads();
+    if (SDL_HasGamepad()) g_nav_reveal = true;   // a controller is there: show where A/Cross goes (Next) from the start
     bool import_shot = false;
-    int frame = 0;
+    int frame = 0, pad_frame = 0;
     WizardResult r = WIZ_RUNNING;
     while (r == WIZ_RUNNING) {
         if (shots) wizard_set_page(frame / 20);
+        std::string pad_shot;
+        if (g_vpad) {   // UJL_SETUP_PAD: step k is pressed at frame 60 + 40k for 5 frames
+            int k = (pad_frame - 60) / 40, at = (pad_frame - 60) % 40;
+            vpad_set(pad_frame >= 60 && k < (int)pad_steps.size() && at < 5 ? pad_steps[k] : 0);
+            if (pad_frame >= 59 && (pad_frame - 59) % 40 == 0 && (pad_frame - 59) / 40 <= (int)pad_steps.size())
+                pad_shot = "setup_pad_" + std::to_string((pad_frame - 59) / 40) + ".bmp";
+            if (pad_frame >= 60 + 40 * (int)pad_steps.size() + 60) r = WIZ_QUIT;
+            pad_frame++;
+        }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             imgui_process_event(e);
             if (e.type == SDL_EVENT_QUIT) r = WIZ_QUIT;
             if (e.type == SDL_EVENT_DROP_FILE) wizard_drop_file(e.drop.data);
-            if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F11) {
-                bool fs = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN;
-                SDL_SetWindowFullscreen(win, !fs);
-            }
+            fullscreen_event(win, e);
+            menu_nav_event(e, true);
         }
         if (r != WIZ_RUNNING) break;
         if (g_app_background) { SDL_Delay(50); continue; }   // iOS: no GL calls while in the background
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        menu_nav_new_frame();
         r = wizard_draw(win);
         ImGui::Render();
         int fbw, fbh;
@@ -715,6 +829,7 @@ static bool run_setup_wizard(SDL_Window *win, const DiscSetup &start) {
         glClearColor(0.06f, 0.06f, 0.08f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        if (!pad_shot.empty()) save_shot(fbw, fbh, pad_shot.c_str());
         if (shots && wizard_busy() && !import_shot) {
             save_shot(fbw, fbh, "setup_import.bmp");
             import_shot = true;
@@ -805,6 +920,11 @@ int main(int argc, char **argv) {
         SDL_SetWindowIcon(win, ic); // window/taskbar icon on every platform (Windows also gets it from the exe resource)
         SDL_DestroySurface(ic);
     }
+#if !UJL_IOS
+    // the saved setting; scripted and hidden runs keep their window so shots have a known size
+    if (!hid_w && !getenv("UJL_SCRIPT") && ini_get("fullscreen", "0") == "1") start_fullscreen = true;
+#endif
+    g_set.fullscreen = start_fullscreen;   // --fullscreen alone isn't saved
     if (start_fullscreen) SDL_SetWindowFullscreen(win, true);
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     if (!gl && UJL_IOS) { fprintf(stderr, "gl: no OpenGL ES 3 context: %s\n", SDL_GetError()); return 1; }
@@ -849,6 +969,7 @@ int main(int argc, char **argv) {
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
     ImGui_ImplOpenGL3_Init("#version 330 core");
 #endif
+    menu_nav_init();
 
     g_frame_mtx = SDL_CreateMutex();
     {
@@ -905,6 +1026,11 @@ int main(int argc, char **argv) {
             fprintf(stderr, "arcade cd: %s\n", g_discs.arcade_cd.c_str());
         else fprintf(stderr, "arcade cd: %s (missing)\n", g_discs.arcade_cd.c_str());
     }
+    arcade_movies_init();
+    const char *attract_env = SDL_getenv("UJL_ARCADE_ATTRACT");
+    arcade_movies_set_enabled(attract_env ? SDL_atoi(attract_env) != 0 : ini_get("arcade_attract", "0") != "0");
+    const char *cutscenes_env = SDL_getenv("UJL_ARCADE_CUTSCENES");
+    arcade_cutscenes_set_enabled(cutscenes_env ? SDL_atoi(cutscenes_env) != 0 : ini_get("arcade_cutscenes", "0") != "0");
     g_arcade_roms_path = g_discs.arcade_roms;
     if (!g_discs.arcade_roms.empty()) {
         if (arcade_audio_init(g_discs.arcade_roms.c_str())) fprintf(stderr, "arcade audio: verified sound ROMs loaded\n");
@@ -919,6 +1045,7 @@ int main(int argc, char **argv) {
         if (UJL_IOS && !scp.empty() && scp[0] != '/') scp = g_base_dir + scp;   // iOS: relative to Documents
         const char *sc = scp.empty() ? nullptr : scp.c_str();
         if (sc && script_load(sc)) {
+            if (g_script_uses_vpad) vpad_attach();
             const char *cp = getenv("UJL_SCRIPT_CARD");
             memcard_init(0, cp ? cp : (g_base_dir + "script_card.mcd").c_str());
         } else
@@ -1026,11 +1153,6 @@ int main(int argc, char **argv) {
     int ui_frames = 0;
 
     bool running = true;
-    arcade_movies_init();
-    const char *attract_env = SDL_getenv("UJL_ARCADE_ATTRACT");
-    arcade_movies_set_enabled(attract_env ? SDL_atoi(attract_env) != 0 : ini_get("arcade_attract", "0") != "0");
-    const char *cutscenes_env = SDL_getenv("UJL_ARCADE_CUTSCENES");
-    arcade_cutscenes_set_enabled(cutscenes_env ? SDL_atoi(cutscenes_env) != 0 : ini_get("arcade_cutscenes", "0") != "0");
     // Hitch breakdown (performance details or UJL_FPS_STATS): where a UI frame longer than 40 ms spent its time.
     // UJL_GPU_SYNC=1 also waits for the GPU (glFinish) after the replay and after the UI draw, so "gpu-replay" and
     // "gpu-ui" are GPU time (a stand-in where Instruments' GPU trace isn't available; it costs throughput).
@@ -1060,9 +1182,21 @@ int main(int argc, char **argv) {
             for (uint64_t &x : tstage) x = 0;
             tframe0 = tmark = t;
         }
+        if (g_vpad) vpad_set(g_script_vpad.load());
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             imgui_process_event(e);
+            fullscreen_event(win, e);
+            menu_nav_event(e, g_set.show_overlay || wizard_active());
+            if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {   // Guide, or Start with Select held: the settings window
+                SDL_Gamepad *gp = SDL_GetGamepadFromID(e.gbutton.which);
+                bool chord = e.gbutton.button == SDL_GAMEPAD_BUTTON_START && gp && SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_BACK);
+                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || chord) {
+                    if (g_set.show_overlay && g_menu_nav_focus) g_set.show_overlay = false;
+                    else { g_set.show_overlay = true; g_menu_focus_req = true; g_nav_reveal = true; }
+                    fprintf(stderr, "pad: settings %s\n", g_set.show_overlay ? "open" : "closed");
+                }
+            }
             if (e.type == SDL_EVENT_QUIT) { wizard_cancel_import(); running = false; }
             if (e.type == SDL_EVENT_WINDOW_OCCLUDED || e.type == SDL_EVENT_WINDOW_MINIMIZED) win_hidden = true;
             if (e.type == SDL_EVENT_WINDOW_EXPOSED || e.type == SDL_EVENT_WINDOW_RESTORED ||
@@ -1082,23 +1216,26 @@ int main(int argc, char **argv) {
                     else g_set.show_overlay = true;
                 }
                 if (e.key.key == SDLK_F2) g_show_vram = !g_show_vram;
-                if (e.key.key == SDLK_F11) {
-                    bool fs = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN;
-                    SDL_SetWindowFullscreen(win, !fs);
-                }
             }
         }
         uint16_t touch_held = touchpad_held();
         uint16_t ports[2], game_ports[2];
+        // a menu with controller focus keeps the pads to itself (see menu_nav_init)
+        const bool menu_pad = (g_set.show_overlay || wizard_active()) && (g_menu_nav_focus || g_menu_focus_req);
         poll_ports(true, ports);
-        poll_ports(!ImGui::GetIO().WantCaptureKeyboard, game_ports);
+        poll_ports(!ImGui::GetIO().WantCaptureKeyboard, game_ports, !menu_pad);
+        {
+            static bool menu_pad_prev;
+            if (menu_pad_prev && !menu_pad) { g_pause_menu.blocked |= ports[0]; g_pause_menu.blocked2 |= ports[1]; }
+            menu_pad_prev = menu_pad;
+        }
         ports[0] |= touch_held | g_script_held.load();
         ports[1] |= g_script_held2.load();
         game_ports[0] |= touch_held | g_script_held.load();
         game_ports[1] |= g_script_held2.load();
         uint16_t held = ports[0] | ports[1];   // either player can pause and answer the pause menu
         g_p2_assigned = p2_assigned();
-        pause_action(g_pause_menu.input(held, g_pause_available, g_confirm_cross != 0, g_set.show_overlay));
+        pause_action(g_pause_menu.input(held, g_pause_available, g_confirm_cross != 0, g_set.show_overlay || menu_pad));
         g_input_buttons = (uint16_t)~g_pause_menu.game_buttons(game_ports[0], 0);
         g_input_buttons2 = (uint16_t)~g_pause_menu.game_buttons(game_ports[1], 1);
         if (int ms = g_script_pause_ms.exchange(0); ms > 0) {
@@ -1290,6 +1427,7 @@ int main(int argc, char **argv) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        menu_nav_new_frame();
         gl_check_main("imgui new frame");
 
         // game image, letterboxed/pillarboxed to its aspect: the wide twin in widescreen, else 4:3.
@@ -1370,12 +1508,31 @@ int main(int argc, char **argv) {
                 ImGui::SetNextWindowPos(ImVec2(sa.x + sa.w * 0.5f, sa.y + sa.h * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
                 ImGui::SetNextWindowSize(ImVec2(std::min(fs * 34, (float)sa.w - 16), (float)sa.h - 12), ImGuiCond_Appearing);
             }
+            if (g_menu_focus_req) { ImGui::SetNextWindowFocus(); g_menu_focus_req = false; }
             ImGui::Begin("UltimateUJL Settings###settings", &g_set.show_overlay, ImGuiWindowFlags_NoCollapse);
 #else
             ImGui::SetNextWindowSize(ImVec2(420, 0), ImGuiCond_FirstUseEver);
+            if (g_menu_focus_req) { ImGui::SetNextWindowFocus(); g_menu_focus_req = false; }
             ImGui::Begin("UltimateUJL Settings  (F1 / Esc)", &g_set.show_overlay);
 #endif
+            // Controller: B/Circle or Start closes the window, unless that B is closing a combo list or ending an
+            // edit (ImGui handles those itself; last frame's state, since the list is already closed by now).
+            static bool settings_busy;
+            if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !settings_busy && !ImGui::IsAnyItemActive() &&
+                (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)))
+                g_set.show_overlay = false;
             ImGui::SeparatorText("Display");
+#if !UJL_IOS
+            {
+                bool fs = g_set.fullscreen;
+                if (ImGui::Checkbox("Fullscreen (F11)", &fs)) set_fullscreen(win, fs);
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("Borderless fullscreen on the display the window is on.\n"
+                                           "F11 toggles it too; either way it's remembered for the next start.");
+                    ImGui::EndTooltip();
+                }
+            }
+#endif
             if (!hw_ok) ImGui::BeginDisabled();
             if (ImGui::Combo("Renderer", &g_set.renderer, "Software (original 320x240)\0Hardware (high resolution)\0")) {
                 gpu_rec_set_enabled(g_set.renderer == 1);
@@ -1563,6 +1720,34 @@ int main(int argc, char **argv) {
                 row("UJL NOW! arcade CD", g_discs.arcade_cd, "Optional. Arcade attract movies, Joe Chin cutscenes,\n"
                                                              "and restored Stage 1 song endings.");
                 row("UJL NOW! ROM set", g_discs.arcade_roms, "Optional. Higher-quality arcade guitar sounds and PaRappa voice samples.");
+                ImGui::BeginDisabled(!arcade_movies_ready());
+                bool arcade_attract = arcade_movies_enabled();
+                if (ImGui::Checkbox("Arcade attract movies", &arcade_attract)) {
+                    arcade_movies_set_enabled(arcade_attract);
+                    ini_set("arcade_attract", arcade_attract ? "1" : "0");
+                }
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("Adds the arcade Namco logo and how-to-play movie to the idle loop.\n"
+                                           "Changes apply to the next movie. Requires the imported arcade CD.");
+                    ImGui::EndTooltip();
+                }
+                ImGui::EndDisabled();
+                if (!g_discs.arcade_cd.empty() && !arcade_movies_ready())
+                    ImGui::TextWrapped("Arcade attract movies could not be loaded. Check the imported CD and restart the game.");
+                ImGui::BeginDisabled(!arcade_cutscenes_ready());
+                bool arcade_cutscenes = arcade_cutscenes_enabled();
+                if (ImGui::Checkbox("Joe Chin cutscenes in attract loop", &arcade_cutscenes)) {
+                    arcade_cutscenes_set_enabled(arcade_cutscenes);
+                    ini_set("arcade_cutscenes", arcade_cutscenes ? "1" : "0");
+                }
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("Plays the six arcade TV-show movies between idle demos.\n"
+                                           "Changes apply to the next movie. Requires the imported arcade CD.");
+                    ImGui::EndTooltip();
+                }
+                ImGui::EndDisabled();
+                if (!g_discs.arcade_cd.empty() && !arcade_cutscenes_ready())
+                    ImGui::TextWrapped("Joe Chin cutscenes could not be loaded. Check the imported CD and restart the game.");
                 ImGui::BeginDisabled(!arcade_audio_ready());
                 bool arcade_audio = arcade_audio_enabled();
                 if (ImGui::Checkbox("Arcade guitar and PaRappa audio", &arcade_audio)) {
@@ -1675,11 +1860,12 @@ int main(int argc, char **argv) {
                     for (int b = 0; b < 16; b++) if (held & (1u << b)) { s2 += names[b]; s2 += ' '; }
                     return s2.empty() ? std::string("-") : s2;
                 };
+                // what the controllers and keyboard send, also while this window keeps them from the game
                 if (g_pad2_connected) {
-                    ImGui::Text("Held P1: %s", held_text((uint16_t)~g_input_buttons.load()).c_str());
-                    ImGui::Text("Held P2: %s", held_text((uint16_t)~g_input_buttons2.load()).c_str());
+                    ImGui::Text("Held P1: %s", held_text(ports[0]).c_str());
+                    ImGui::Text("Held P2: %s", held_text(ports[1]).c_str());
                 } else {
-                    ImGui::Text("Held: %s", held_text((uint16_t)~g_input_buttons.load()).c_str());
+                    ImGui::Text("Held: %s", held_text((uint16_t)(ports[0] | ports[1])).c_str());
                 }
             }
             ImGui::SeparatorText("Debug");
@@ -1687,6 +1873,7 @@ int main(int argc, char **argv) {
             ImGui::Text("Display %dx%d @ %d,%d  %s", g_gpu_display.hres, g_gpu_display.vres,
                         g_gpu_display.disp_x, g_gpu_display.disp_y, g_gpu_display.depth24 ? "24bpp" : "15bpp");
             touchpad_drag_scroll();
+            settings_busy = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) || ImGui::IsAnyItemActive();
             ImGui::End();
         }
         if (wizard_active() && wizard_draw(win) == WIZ_DONE) g_discs = wizard_result();
@@ -1716,39 +1903,12 @@ int main(int argc, char **argv) {
             ImGui::GetForegroundDrawList()->AddText(UJL_IOS ? ImVec2(ui0.x + 8, ui0.y + 8) : ImVec2(8, 8), 0xFF00FF00, line);
         }
 
+        g_menu_nav_focus = ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow);
         ImGui::Render();
         stage(T_IMGUI);
         int fbw, fbh;
         SDL_GetWindowSizeInPixels(win, &fbw, &fbh);
         bind_window_fb();
-                ImGui::BeginDisabled(!arcade_movies_ready());
-                bool arcade_attract = arcade_movies_enabled();
-                if (ImGui::Checkbox("Arcade attract movies", &arcade_attract)) {
-                    arcade_movies_set_enabled(arcade_attract);
-                    ini_set("arcade_attract", arcade_attract ? "1" : "0");
-                }
-                if (ImGui::BeginItemTooltip()) {
-                    ImGui::TextUnformatted("Adds the arcade Namco logo and how-to-play movie to the idle loop.\n"
-                                           "Changes apply to the next movie. Requires the imported arcade CD.");
-                    ImGui::EndTooltip();
-                }
-                ImGui::EndDisabled();
-                if (!g_discs.arcade_cd.empty() && !arcade_movies_ready())
-                    ImGui::TextWrapped("Arcade attract movies could not be loaded. Check the imported CD and restart the game.");
-                ImGui::BeginDisabled(!arcade_cutscenes_ready());
-                bool arcade_cutscenes = arcade_cutscenes_enabled();
-                if (ImGui::Checkbox("Joe Chin cutscenes in attract loop", &arcade_cutscenes)) {
-                    arcade_cutscenes_set_enabled(arcade_cutscenes);
-                    ini_set("arcade_cutscenes", arcade_cutscenes ? "1" : "0");
-                }
-                if (ImGui::BeginItemTooltip()) {
-                    ImGui::TextUnformatted("Plays the six arcade TV-show movies between idle demos.\n"
-                                           "Changes apply to the next movie. Requires the imported arcade CD.");
-                    ImGui::EndTooltip();
-                }
-                ImGui::EndDisabled();
-                if (!g_discs.arcade_cd.empty() && !arcade_cutscenes_ready())
-                    ImGui::TextWrapped("Joe Chin cutscenes could not be loaded. Check the imported CD and restart the game.");
         if (hid_w) {
             static GLuint hid_fbo, hid_rb;
             fbw = hid_w; fbh = hid_h;
