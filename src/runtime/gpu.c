@@ -2,6 +2,7 @@
 #include "psx.h"
 #include "gpu.h"
 #include "score_delta.h"
+#include <math.h>
 #include <stdlib.h>
 
 uint16_t *g_vram;
@@ -102,6 +103,7 @@ int g_dbg_subpix_by_address = 1; /* debug A/B toggle */
 static int poly_tag = -1; /* set by do_polygon for both halves of a quad */
 static int poly_ofx = 0x7FFF;
 int gte_sxy_ofx(uint32_t v);
+void gte_display_flip(void);
 int gte_sxy_off(uint32_t v, int16_t *dx, int16_t *dy);
 int gte_addr_off(uint32_t phys, uint32_t val, int16_t *dx, int16_t *dy);
 static int gte_ofx_of(const GpuVertex *v, int n) { /* OFX of the first exactly matched vertex, VRAM coords */
@@ -156,6 +158,56 @@ static void emit(const GpuPrim *p) {
     score_delta_draw(p, emit_raw);
 }
 
+/* A triangle with a corner far off screen or behind the camera, which only the widescreen view shows (gte.c,
+   wide_keep): clip it to the drawing area plus a margin and draw the pieces. Colors and texture coordinates follow the
+   clipped edges. */
+typedef struct { double x, y, z, a[5]; } WideV;
+int gte_addr_wide(uint32_t phys, uint32_t val, float h[3], int *ofx);
+static void emit_wide(GpuPrim *p, const GpuVertex *const src[3], float h[3][3]) {
+    WideV in[10], out[10];
+    int n = 3;
+    double b[4] = {dax0 - 32, dax1 + 32, day0 - 32, day1 + 32};
+    for (int i = 0; i < 3; i++) {
+        const GpuVertex *v = src[i];
+        in[i] = (WideV){h[i][0] + (double)offx * h[i][2], h[i][1] + (double)offy * h[i][2], h[i][2], {v->r, v->g, v->b, v->u, v->v}};
+    }
+    for (int e = 0; e < 5 && n >= 3; e++) {   /* near plane, left, right, top, bottom */
+        int m = 0;
+        double d[10];
+        for (int i = 0; i < n; i++)
+            d[i] = e == 0 ? in[i].z - 1 : e == 1 ? in[i].x - b[0] * in[i].z : e == 2 ? b[1] * in[i].z - in[i].x
+                 : e == 3 ? in[i].y - b[2] * in[i].z : b[3] * in[i].z - in[i].y;
+        for (int i = 0; i < n; i++) {
+            int j = (i + 1) % n;
+            if (d[i] >= 0) out[m++] = in[i];
+            if ((d[i] >= 0) != (d[j] >= 0)) {
+                double t = d[i] / (d[i] - d[j]);
+                WideV *o = &out[m++];
+                o->x = in[i].x + t * (in[j].x - in[i].x);
+                o->y = in[i].y + t * (in[j].y - in[i].y);
+                o->z = in[i].z + t * (in[j].z - in[i].z);
+                for (int k = 0; k < 5; k++) o->a[k] = in[i].a[k] + t * (in[j].a[k] - in[i].a[k]);
+            }
+        }
+        n = m;
+        memcpy(in, out, (size_t)n * sizeof *in);
+    }
+    if (n < 3) return;
+    GpuVertex g[10];
+    for (int i = 0; i < n; i++) {
+        double x = in[i].x / in[i].z, y = in[i].y / in[i].z;
+        int ix = (int)floor(x), iy = (int)floor(y);
+        g[i].x = (int16_t)ix; g[i].y = (int16_t)iy;
+        g[i].fx = (int16_t)((x - ix) * 256); g[i].fy = (int16_t)((y - iy) * 256);
+        g[i].r = (uint8_t)(in[i].a[0] + 0.5); g[i].g = (uint8_t)(in[i].a[1] + 0.5); g[i].b = (uint8_t)(in[i].a[2] + 0.5);
+        g[i].u = (uint8_t)(in[i].a[3] + 0.5); g[i].v = (uint8_t)(in[i].a[4] + 0.5);
+    }
+    for (int i = 1; i + 1 < n; i++) {
+        p->v[0] = g[0]; p->v[1] = g[i]; p->v[2] = g[i + 1];
+        emit(p);
+    }
+}
+
 static void do_polygon(void) {
     uint32_t op = cmd[0] >> 24;
     int quad = (op & 8) != 0, tex = (op & 4) != 0, gour = (op & 0x10) != 0;
@@ -207,6 +259,26 @@ static void do_polygon(void) {
         }
     }
     poly_ofx = poly_tag ? gte_ofx_of(v, n) : 0x7FFF;
+    if (g_gte_xscale != 4096) {
+        float h[4][3];
+        int keep = 0, i, ofx = 0;
+        for (i = 0; i < n; i++) {
+            int r = gte_addr_wide(cmd_addr[xyk[i]], cmd[xyk[i]], h[i], &ofx);
+            if (!r) break;
+            keep |= r == 2;
+        }
+        if (i == n && keep) {
+            poly_tag = 1; poly_ofx = ofx + offx;
+            for (int q = 0; q < n - 2; q++) {
+                const GpuVertex *tv[3] = {&v[q], &v[q + 1], &v[q + 2]};
+                float th[3][3];
+                memcpy(th, h[q], sizeof th);
+                emit_wide(&p, tv, th);
+            }
+            poly_tag = -1;
+            return;
+        }
+    }
     /* Sub-pixel position for the exactly matched vertices of 3D polygons only. 2D polygons whose corners happen
        to land on a projected point (the US title logo, Stage 1's 240 one-line wave strips, which copy the
        screen at 16bpp) got random offsets from unrelated geometry: seams on the logo, a choppy wave. */
@@ -398,6 +470,7 @@ void gpu_gp1(uint32_t w) {
                 if (++n % 300 == 0) { rt_log("flips: 1:%d 2:%d 3:%d 4+:%d", hist[1], hist[2], hist[3], hist[4] + hist[5] + hist[6] + hist[7]); memset(hist, 0, sizeof hist); }
             }
         }
+        if ((int)(w & 0x3FE) != g_gpu_display.disp_x || ny != g_gpu_display.disp_y) gte_display_flip();
         g_gpu_display.disp_x = w & 0x3FE; g_gpu_display.disp_y = ny; break;
     }
     case 0x06: g_gpu_display.x1 = w & 0xFFF; g_gpu_display.x2 = (w >> 12) & 0xFFF; break;

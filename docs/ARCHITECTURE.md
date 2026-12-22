@@ -149,6 +149,16 @@ Build: `source tools/env.sh && bash tools/prepare.sh && cmake -S . -B build/cmak
   channel 7, every 8th sector.
 
 ## Renderer (high resolution)
+
+- GTE projection records remain usable through the last two display flips, with a 120-vblank ceiling.
+  The cache previously lost 3D tags and subpixel positions when a frame took more than two vblanks to draw.
+  Use `UJL_LAG=20,70,4200` to reproduce a 70 ms host stall every 20 vblanks after vblank 4200.
+  The start vblank is optional. Use `UJL_GTE_AGE_VBLANKS=1` to compare the old expiry rule.
+- Widescreen recovery handles GTE projection failures in the PS1 render loops that branch on FLAG bit 31.
+  It preserves triangles that show in the wide view and cover at most 1,500 native pixels in 4:3.
+  Kept corners have ordering depths of at least H/2 + 1. The GPU uses their packet-address projections
+  to clip the polygon in homogeneous coordinates. `UJL_CULL_LOG=1` logs recovered candidates.
+  `UJL_WIDE_CULL=1` disables the recovery for comparison.
 - `src/runtime/gpu_rec.c`: the game thread records each frame's primitives, VRAM uploads, fills and copies
   (uploads carry their pixels) and hands the stream to the UI thread at vblank. The software rasterizer
   keeps running, so `g_vram` stays exact for CPU readbacks and for the native frame used by FMV.
@@ -977,8 +987,9 @@ Build: `source tools/env.sh && bash tools/prepare.sh && cmake -S . -B build/cmak
   keeps per-slot offsets through the FIFO), mem.c passes each linked-list word's address (g_gpu_word_addr), and
   do_polygon looks offsets up by address (value-checked) before falling back to the SXY value cache: 99.8% of
   Stage 1 vertices resolve by address. UJL_SUBPIX_STATS / UJL_GTE_STATS log coverage, H/SZ and collisions.
-  Full-precision projection (offsets > 1 px from MAC/z) exists behind g_gte_precise (off): with value lookups it
-  shook the crowd; worth retrying now that lookups are by address.
+  Full-precision MAC/z projection offsets use the packet-address lookup. The SXY value cache supplies only
+  the dropped fraction, since overlapping copies of the Stage 1 crowd can share integer coordinates.
+  `UJL_GTE_PRECISE=0` disables the full-precision offsets for comparison.
 - Seen once: a segfault around the scripted quit after a fullscreen 3440x1440 burst (exit code 139, log clean, not
   reproduced in the next runs). Likely a shutdown race; watch for it.
 - **Crowd jitter (Stage 1)**: "Keep UI pixel-sharp" picked nearest sampling per triangle by UV scale (0.85-1.18).
@@ -1028,9 +1039,10 @@ Build: `source tools/env.sh && bash tools/prepare.sh && cmake -S . -B build/cmak
   (~1.25/1.50 px alternating) identically run to run: game-side, likely integer camera math.
 - Settings > Debug has unsaved A/B toggles for the night's renderer changes (edge clamp, margin snap, 2D-only
   pixel-sharp, wide-buffer seeding, sub-pixel by address). The user tried all: none affects the crowd jitter.
-- **Solid thin geometry** (setting, default on; ini thin_fix): 3D triangles under 0.9 native px thick across their
-  longest edge (63 of the 253 drum-kit triangles in Stage 1: drum and cymbal stands) are widened to 1 native px.
-  At high internal resolution they were drawn a fraction of a pixel wide and broke up/flickered as they moved.
+- **Solid thin geometry** (setting, default on; ini thin_fix): isolated 3D triangles under 0.9 native px thick
+  can widen to one pixel, including Stage 1's drum and cymbal stands. The recorder's replay prepass checks
+  shared edges with solid triangles and propagates those connections through thin strips. It leaves connected
+  bevels at their original width, preventing dark edges from poking through their neighbours.
 - Frontend scripts: "<sec> burst <n>" takes a shot every vblank for n vblanks. UJL_SCRIPT_HIDDEN=WxH renders offscreen
   behind a hidden window (the user prefers runs on screen, so it's not the default).
 - gen.py: branches whose target is outside the function (overlay data swept as code) become tail calls instead of

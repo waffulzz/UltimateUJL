@@ -1,10 +1,13 @@
 # Ultimate Um Jammer Lammy
 
 A PC port of the PlayStation game Um Jammer Lammy, built by static recompilation. The PS1 executable and its code
-overlays are translated from MIPS to C and compiled against a hand-written PS1 hardware and BIOS layer, with an
+overlays are translated from MIPS to C and compiled against a PS1 hardware and BIOS layer, with an
 OpenGL renderer that goes past the original 320x240. It runs on Windows, Linux, macOS and iOS/iPadOS.
 
 No game data comes with it. The game reads your own disc images every time it starts.
+
+> **This is a fan project.** It is not associated with or endorsed by Sony, NanaOn-Sha, Rodney Greenblat or Namco.
+> All trademarks and copyrights belong to their owners.
 
 ## Download
 
@@ -64,5 +67,4 @@ and how everything fits together are in [AGENTS.md](AGENTS.md) and [docs/ARCHITE
 ## Legal
 
 This repository and its builds contain no disc images, executables, textures, audio, captions or other game data.
-You need your own copies of the discs. Um Jammer Lammy belongs to its rights holders; this project isn't
-affiliated with them.
+You need your own copies of the discs.

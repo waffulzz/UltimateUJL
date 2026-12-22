@@ -3,12 +3,14 @@
 #include "psx.h"
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 
 int32_t g_gte_xscale = 4096;
-/* Full-precision projection offsets (beyond the dropped fraction). Off: UJL's crowd is many overlapping copies of the
-   same sprite, so different vertices share an integer SXY and the renderer's lookup can pick another copy's offset;
-   with corrections of several pixels that made the crowd shake. The dropped fraction (under 1 px) is safe. */
-int g_gte_precise = 0;
+/* Full-precision projection offsets (beyond the dropped fraction): the hardware truncates the view position to whole
+   units before projecting, which moves points by up to H/SZ pixels (0.4 in the guitar tutorial, several in close-ups):
+   jitter, and gaps between parts. Only used for points found by packet address; the lookup by integer SXY can pick
+   another point's offset, so it gets the dropped fraction (under 1 px) only. */
+int g_gte_precise = 1;
 
 /* Recently projected screen positions (SXY words), so the GPU layer can tell 3D (GTE-projected) primitives
    from 2D ones drawn with CPU-computed coordinates, and draw them at sub-pixel precision. 4-way set-associative
@@ -19,6 +21,19 @@ int g_gte_precise = 0;
 typedef struct { uint32_t val, frame; int16_t ofx, dx, dy; } SxyEnt;
 static SxyEnt sxy_tab[SXY_SETS][SXY_WAYS];
 extern uint32_t g_gpu_frame;
+/* Is a point projected at vblank `then` part of the picture being drawn now? Age in vblanks alone isn't enough: when the
+   host is busy a game frame takes 3+ vblanks, its points were "too old" by the time its polygons reached the GPU, and
+   the whole frame was taken for 2D: flat in the middle of the wide picture (a flash of 4:3) and without its sub-pixel
+   positions (a jolt). Points projected since the display flip before last count too, however long the frame took. */
+static uint32_t flip_last, flip_prev; /* vblanks of the last two display flips */
+static int fresh_vblanks_only = -1;   /* UJL_GTE_AGE_VBLANKS=1: the old rule (testing) */
+void gte_display_flip(void) { flip_prev = flip_last; flip_last = g_gpu_frame; }
+static inline int gte_fresh(uint32_t then) {
+    uint32_t age = g_gpu_frame - then;
+    if (age <= 2) return 1;
+    if (fresh_vblanks_only < 0) fresh_vblanks_only = getenv("UJL_GTE_AGE_VBLANKS") != NULL;
+    return !fresh_vblanks_only && age <= 120 && age <= g_gpu_frame - flip_prev;
+}
 /* coarse occupancy: 8x8-pixel cells over the GTE screen range, stamped with the frame */
 static uint32_t cell_frame[256 * 256];
 static inline int sxy_cell(int x, int y) { return (((y + 1024) >> 3) & 255) * 256 + (((x + 1024) >> 3) & 255); }
@@ -41,10 +56,10 @@ static void note_sxy(uint32_t v, int16_t ofx, int16_t dx, int16_t dy) {
 static const SxyEnt *sxy_find(uint32_t v) {
     SxyEnt *set = sxy_tab[sxy_hash(v) & (SXY_SETS - 1)];
     for (int i = 0; i < SXY_WAYS; i++)
-        if (set[i].frame && set[i].val == v && (g_gpu_frame + 1) - set[i].frame <= 2) return &set[i];
+        if (set[i].frame && set[i].val == v && gte_fresh(set[i].frame - 1)) return &set[i];
     return NULL;
 }
-int gte_sxy_near(int x, int y) { /* a projected vertex within ~1 cell of (x, y) in the last 2 frames */
+int gte_sxy_near(int x, int y) { /* a recent projected vertex within one cell of (x, y) */
     if (x < -1024 || x > 1023 || y < -1024 || y > 1023) return 0;
     int cx = (x + 1024) >> 3, cy = (y + 1024) >> 3;
     for (int dy = -1; dy <= 1; dy++)
@@ -52,7 +67,7 @@ int gte_sxy_near(int x, int y) { /* a projected vertex within ~1 cell of (x, y) 
             int xx = cx + dx, yy = cy + dy;
             if (xx < 0 || yy < 0 || xx > 255 || yy > 255) continue;
             uint32_t f = cell_frame[yy * 256 + xx];
-            if (f && (g_gpu_frame + 1) - f <= 2) return 1;
+            if (f && gte_fresh(f - 1)) return 1;
         }
     return 0;
 }
@@ -165,10 +180,15 @@ static void push_sz(CPU *c, int32_t z) {
 /* precise offsets (1/256 px) of the SXY FIFO entries, valid only for points this GTE projected */
 static int16_t fifo_dx[3], fifo_dy[3];
 static uint8_t fifo_ok[3];
+static float fifo_h[3][3];     /* homogeneous screen position: x = [0] / [2], y = [1] / [2] (widescreen only) */
+static uint8_t fifo_keep[3];   /* corner of a polygon kept by wide_keep */
 static void push_sxy(CPU *c, int32_t x, int32_t y) {
     D[12] = D[13]; D[13] = D[14];
     fifo_dx[0] = fifo_dx[1]; fifo_dy[0] = fifo_dy[1]; fifo_ok[0] = fifo_ok[1];
     fifo_dx[1] = fifo_dx[2]; fifo_dy[1] = fifo_dy[2]; fifo_ok[1] = fifo_ok[2];
+    memmove(fifo_h[0], fifo_h[1], 2 * sizeof fifo_h[0]);
+    fifo_keep[0] = fifo_keep[1]; fifo_keep[1] = fifo_keep[2]; fifo_keep[2] = 0;
+    fifo_h[2][2] = 0;
     fifo_ok[2] = 0;
     D[14] = (int32_t)(((uint32_t)(uint16_t)x) | ((uint32_t)(uint16_t)y << 16));
 }
@@ -189,8 +209,96 @@ static uint32_t gte_divide(CPU *c, uint32_t h, uint32_t sz3) {
     return 0x1FFFF;
 }
 
+/* ---- widescreen: polygons at the sides that the game drops ----
+   Its draw loops skip a polygon when a corner sets a projection error (FLAG bit 31): view X past 16 bits (scenery far
+   to the side), screen position past +-1023, or closer than H/2. In 4:3 such polygons are off screen; in the wider view
+   they are not, and popped in and out at the edges. When the squeeze is on, one that shows in the wide view but
+   (nearly) not in the 4:3 view keeps going: the error is cleared, NCLIP says front, and its corners' homogeneous screen
+   positions go with the packet addresses, so gpu.c can clip it to the screen. Polygons that the 4:3 view would show stay
+   dropped, as on the board. UJL_WIDE_CULL=1 = off. UJL_CULL_LOG=1 = totals once a second. */
+static int cull_log = -1, cull_off = -1;
+static double vw[4][3];           /* view positions of the last RTPT's corners; [3]: the RTPS after it */
+static int vw_quad;               /* 1 = after RTPT, 2 = and NCLIP said front: an RTPS now is the 4th corner */
+/* visible area (native pixels) of a front-facing triangle in a view of +-160 x +-120 pixels */
+static double cull_area(CPU *c, const double *p0, const double *p1, const double *p2, double scale) {
+    const double *p[3] = {p0, p1, p2};
+    double in[12][2], out[12][2], v[8][3];
+    int n = 0;
+    double h = (double)(uint16_t)C[26];
+    for (int i = 0; i < 3; i++) {   /* near plane */
+        const double *a = p[i], *b = p[(i + 1) % 3];
+        if (a[2] >= 1) { v[n][0] = a[0]; v[n][1] = a[1]; v[n++][2] = a[2]; }
+        if ((a[2] >= 1) != (b[2] >= 1)) {
+            double t = (1 - a[2]) / (b[2] - a[2]);
+            v[n][0] = a[0] + t * (b[0] - a[0]); v[n][1] = a[1] + t * (b[1] - a[1]); v[n++][2] = 1;
+        }
+    }
+    if (n < 3) return 0;
+    for (int i = 0; i < n; i++) { in[i][0] = v[i][0] * h / v[i][2] * scale; in[i][1] = v[i][1] * h / v[i][2]; }
+    double lim[4] = {160, 160, 120, 120};
+    for (int e = 0; e < 4; e++) {
+        int ax = e >> 1, m = 0; double sg = e & 1 ? -1 : 1;
+        for (int i = 0; i < n; i++) {
+            const double *a = in[i], *b = in[(i + 1) % n];
+            double da = lim[e] - sg * a[ax], db = lim[e] - sg * b[ax];
+            if (da >= 0) { out[m][0] = a[0]; out[m++][1] = a[1]; }
+            if ((da >= 0) != (db >= 0)) {
+                double t = da / (da - db);
+                out[m][0] = a[0] + t * (b[0] - a[0]); out[m++][1] = a[1] + t * (b[1] - a[1]);
+            }
+        }
+        if ((n = m) < 3) return 0;
+        memcpy(in, out, (size_t)n * sizeof *in);
+    }
+    double ar = 0;
+    for (int i = 0; i < n; i++) { int j = (i + 1) % n; ar += in[i][0] * in[j][1] - in[j][0] * in[i][1]; }
+    return ar > 0 ? ar / 2 : 0;
+}
+#define GTE_ERRORS 0x7F87E000u
+/* after RTPT (quad = 0) or the RTPS of a 4th corner (quad = 1): should the polygon be kept? */
+static void wide_keep(CPU *c, int quad) {
+    static uint32_t sec; static int kept, dropped; static double akept, adropped, big43;
+    if (cull_log < 0) { cull_log = getenv("UJL_CULL_LOG") != NULL; cull_off = getenv("UJL_WIDE_CULL") != NULL; }
+    if (cull_log && g_gpu_frame / 60 != sec) {
+        if (kept || dropped) rt_log("cull: t=%u kept %d (%.0f px), dropped %d (%.0f px, largest in 4:3 %.0f)", sec, kept, akept, dropped, adropped, big43);
+        sec = g_gpu_frame / 60; kept = dropped = 0; akept = adropped = big43 = 0;
+    }
+    int error = (FLAG & GTE_ERRORS) != 0;
+    if (!quad && !error) {   /* the GPU skips polygons 512+ lines tall */
+        int y0 = hi16(D[12]), y1 = hi16(D[13]), y2 = hi16(D[14]);
+        int lo = y0 < y1 ? y0 : y1, hi = y0 > y1 ? y0 : y1;
+        if (y2 < lo) lo = y2;
+        if (y2 > hi) hi = y2;
+        if (hi - lo < 512) return;
+    } else if (!error) return;
+    double k = g_gte_xscale / 4096.0, a, a43;
+    if (quad) {
+        a = cull_area(c, vw[0], vw[1], vw[2], k) + cull_area(c, vw[1], vw[3], vw[2], k);
+        a43 = cull_area(c, vw[1], vw[3], vw[2], 1);
+    }
+    else {   /* the 4th corner isn't known yet, or whether there is one: guess a parallelogram */
+        double g[3];
+        for (int i = 0; i < 3; i++) g[i] = vw[1][i] + vw[2][i] - vw[0][i];
+        a = cull_area(c, vw[0], vw[1], vw[2], k) + cull_area(c, vw[1], g, vw[2], k);
+        a43 = cull_area(c, vw[0], vw[1], vw[2], 1);
+    }
+    if (a < 0.5) return;
+    static double lim43 = -1;   /* UJL_WIDE_KEEP43=px: keep polygons that the 4:3 view would show, up to this area (testing) */
+    if (lim43 < 0) { const char *e = getenv("UJL_WIDE_KEEP43"); lim43 = e ? atof(e) : 1500; }
+    if (a43 > lim43 || cull_off) { dropped++; adropped += a; if (a43 > big43) big43 = a43; return; }
+    kept++; akept += a;
+    FLAG &= ~(GTE_ERRORS | 0x80000000u);
+    /* The ordering table index comes from these depths; the game never sees one under H/2 pass the error test. */
+    int32_t zmin = (int32_t)((uint16_t)C[26] / 2 + 1);
+    for (int i = quad ? 2 : 0; i < 3; i++) { fifo_keep[i] = 1; if (D[17 + i] < zmin) D[17 + i] = zmin; }
+}
+
 /* ---- RTPS core: transform vector n, project ---- */
 static void rtp(CPU *c, int n, int sf, int lm, int last) {
+    {   /* UJL_GTE_PRECISE=0/1: A/B testing */
+        static int env = -2;
+        if (env == -2) { const char *e = getenv("UJL_GTE_PRECISE"); env = e ? atoi(e) : -1; if (env >= 0) g_gte_precise = env; }
+    }
     int shift = sf ? 12 : 0;
     int64_t vx = VX(n), vy = VY(n), vz = VZ(n);
     int64_t x = chkA(c, 1, chkA(c, 1, chkA(c, 1, ((int64_t)C[5] << 12) + mat(c, 0, 0, 0) * vx) + mat(c, 0, 0, 1) * vy) + mat(c, 0, 0, 2) * vz);
@@ -238,9 +346,9 @@ static void rtp(CPU *c, int n, int sf, int lm, int last) {
            camera (H/SZ up to ~400 px per view unit in UJL) otherwise jumps by whole pixels as IR1/IR2/SZ truncate.
            Larger corrections than 16 px are left alone (degenerate near-plane cases). */
         int32_t ix = (int32_t)(sx >> 16), iy = (int32_t)(sy >> 16);
-        int16_t dx = 0, dy = 0;
+        int16_t dx = 0, dy = 0, fdx = 0, fdy = 0;
         if (ix >= -0x400 && ix <= 0x3FF && iy >= -0x400 && iy <= 0x3FF) {
-            dx = (int16_t)((sx >> 8) & 0xFF); dy = (int16_t)((sy >> 8) & 0xFF);
+            fdx = dx = (int16_t)((sx >> 8) & 0xFF); fdy = dy = (int16_t)((sy >> 8) & 0xFF);
             if (g_gte_precise && sf && z > 0 && !(FLAG & (1u << 17)) && !(FLAG & (3u << 23))) {
                 double zv = (double)z, px2 = (double)h * (double)x / zv, py2 = (double)h * (double)y / zv;
                 if (g_gte_xscale != 4096) px2 = px2 * g_gte_xscale / 4096.0;
@@ -248,7 +356,18 @@ static void rtp(CPU *c, int n, int sf, int lm, int last) {
                 if (fx > -4096 && fx < 4096 && fy > -4096 && fy < 4096) { dx = (int16_t)lround(fx); dy = (int16_t)lround(fy); }
             }
         }
-        note_sxy((uint32_t)D[14], (int16_t)(C[24] >> 16), dx, dy);
+        if (g_gte_xscale != 4096) {
+            double *w = vw[last == 2 ? 3 : n];
+            w[0] = (double)x / 4096.0; w[1] = (double)y / 4096.0; w[2] = (double)z / 4096.0;
+            if (dx != fdx || dy != fdy) {   /* the precise position found above: the same one its neighbours use */
+                fifo_h[2][0] = (float)((ix + dx / 256.0) * w[2]); fifo_h[2][1] = (float)((iy + dy / 256.0) * w[2]);
+            } else {
+                fifo_h[2][0] = (float)(w[0] * h * g_gte_xscale / 4096.0 + C[24] / 65536.0 * w[2]);
+                fifo_h[2][1] = (float)(w[1] * h + C[25] / 65536.0 * w[2]);
+            }
+            fifo_h[2][2] = (float)w[2];
+        }
+        note_sxy((uint32_t)D[14], (int16_t)(C[24] >> 16), fdx, fdy);
         fifo_dx[2] = dx; fifo_dy[2] = dy; fifo_ok[2] = 1;
     }
     if (last) {
@@ -336,8 +455,16 @@ void gte_cmd(CPU *c, uint32_t cmd) {
     int mx = (cmd >> 17) & 3, v = (cmd >> 15) & 3, cv = (cmd >> 13) & 3;
     FLAG = 0;
     switch (cmd & 0x3F) {
-    case 0x01: rtp(c, 0, sf, lm, 1); break; /* RTPS */
-    case 0x30: rtp(c, 0, sf, lm, 0); rtp(c, 1, sf, lm, 0); rtp(c, 2, sf, lm, 1); break; /* RTPT */
+    case 0x01:   /* RTPS */
+        rtp(c, 0, sf, lm, 2);
+        if (vw_quad == 2 && g_gte_xscale != 4096) wide_keep(c, 1);
+        vw_quad = 0;
+        break;
+    case 0x30:
+        rtp(c, 0, sf, lm, 0); rtp(c, 1, sf, lm, 0); rtp(c, 2, sf, lm, 1);
+        vw_quad = g_gte_xscale != 4096;
+        if (vw_quad) wide_keep(c, 0);
+        break; /* RTPT */
     case 0x06: { /* NCLIP */
         int64_t x0 = lo16(D[12]), y0 = hi16(D[12]), x1 = lo16(D[13]), y1 = hi16(D[13]), x2 = lo16(D[14]), y2 = hi16(D[14]);
         MAC0 = (int32_t)chkF(c, x0 * y1 + x1 * y2 + x2 * y0 - x0 * y2 - x1 * y0 - x2 * y1);
@@ -354,6 +481,8 @@ void gte_cmd(CPU *c, uint32_t cmd) {
             if (a > 0 && MAC0 <= 0) MAC0 = 1;
             else if (a < 0 && MAC0 >= 0) MAC0 = -1;
         }
+        if (fifo_keep[0] && fifo_keep[1] && fifo_keep[2]) { MAC0 = 1; FLAG = 0; }
+        vw_quad = vw_quad && MAC0 > 0 ? 2 : 0;
         break;
     }
     case 0x0C: { /* OP */
@@ -459,22 +588,32 @@ void gte_cmd(CPU *c, uint32_t cmd) {
    the GPU layer find a vertex's precise position by the packet word's address instead of by its integer value:
    ~100 vertices a frame share an integer SXY with a different point (overlapping parts like Stage 1's drumset),
    and the value lookup handed them the other point's fraction, which changed every frame (jitter). */
-typedef struct { uint32_t val, frame; int16_t dx, dy; uint8_t ok; } AddrEnt;
-static AddrEnt *addr_tab; /* one per RAM word (2 MB) */
+typedef struct { uint32_t val, frame; int16_t dx, dy, ofx; uint8_t ok, keep; float h[3]; } AddrEnt;
+static AddrEnt *addr_tab; /* one per PS1 RAM word */
 void gte_store_sxy(CPU *c, uint32_t ea, int r) {
     uint32_t v = gte_read(c, r);
     mem_w32(ea, v);
     uint32_t a = ea & 0x1FFFFFFFu;
     if (a >= 0x800000u) return;
-    if (!addr_tab) { addr_tab = (AddrEnt *)calloc(0x80000, sizeof(AddrEnt)); if (!addr_tab) return; }
-    AddrEnt *e = &addr_tab[(a & 0x1FFFFC) >> 2];
+    if (!addr_tab) { addr_tab = (AddrEnt *)calloc(PSX_RAM_SIZE / 4, sizeof(AddrEnt)); if (!addr_tab) return; }
+    AddrEnt *e = &addr_tab[(a & (PSX_RAM_SIZE - 4u)) >> 2];
     int slot = r == 15 ? 2 : r - 12;
     e->val = v; e->frame = g_gpu_frame; e->dx = fifo_dx[slot]; e->dy = fifo_dy[slot]; e->ok = fifo_ok[slot];
+    e->keep = fifo_keep[slot]; e->ofx = (int16_t)(C[24] >> 16);
+    memcpy(e->h, fifo_h[slot], sizeof e->h);
+}
+/* corner of a polygon at the sides (see wide_keep): homogeneous screen position; returns 0 = unknown, 1, 2 = kept */
+int gte_addr_wide(uint32_t phys, uint32_t val, float h[3], int *ofx) {
+    if (!addr_tab || phys >= PSX_RAM_SIZE) return 0;
+    const AddrEnt *e = &addr_tab[(phys & (PSX_RAM_SIZE - 4u)) >> 2];
+    if (!e->ok || e->val != val || e->h[2] == 0 || !gte_fresh(e->frame)) return 0;
+    memcpy(h, e->h, sizeof e->h); *ofx = e->ofx;
+    return 1 + e->keep;
 }
 int gte_addr_off(uint32_t phys, uint32_t val, int16_t *dx, int16_t *dy) {
-    if (!addr_tab || phys >= 0x200000u) return 0;
-    const AddrEnt *e = &addr_tab[(phys & 0x1FFFFC) >> 2];
-    if (!e->ok || e->val != val || g_gpu_frame - e->frame > 2) return 0; /* stale: rewritten since by other means */
+    if (!addr_tab || phys >= PSX_RAM_SIZE) return 0;
+    const AddrEnt *e = &addr_tab[(phys & (PSX_RAM_SIZE - 4u)) >> 2];
+    if (!e->ok || e->val != val || !gte_fresh(e->frame)) return 0; /* stale: rewritten since by other means */
     *dx = e->dx; *dy = e->dy;
     return 1;
 }
@@ -516,8 +655,15 @@ uint32_t gte_read(CPU *c, int r) {
 void gte_write(CPU *c, int r, uint32_t v) {
     if (r < 32) {
         switch (r) {
-        case 15: push_sxy(c, (int16_t)(v & 0xFFFF), (int16_t)(v >> 16)); return;
-        case 12: case 13: case 14: fifo_ok[r - 12] = 0; D[r] = (int32_t)v; return;
+        case 15:
+            vw_quad = 0;
+            push_sxy(c, (int16_t)(v & 0xFFFF), (int16_t)(v >> 16));
+            return;
+        case 12: case 13: case 14:
+            fifo_ok[r - 12] = fifo_keep[r - 12] = 0;
+            vw_quad = 0;
+            D[r] = (int32_t)v;
+            return;
         case 28:
             D[28] = (int32_t)(v & 0x7FFF);
             IR1 = (int32_t)((v & 0x1F) << 7);

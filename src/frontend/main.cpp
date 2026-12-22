@@ -243,6 +243,14 @@ static inline uint32_t c15_to_rgba(uint16_t c) {
 extern "C" void host_vblank(void) {
     int vb = ++g_vblanks;
     gpu_rec_vblank();
+    // UJL_LAG=N,MS[,VBLANK] reproduces uneven frame delivery after the optional start vblank.
+    static const auto lag = [] {
+        struct { int every, ms, start; } delay{};
+        if (const char *e = getenv("UJL_LAG"))
+            if (sscanf(e, "%d,%d,%d", &delay.every, &delay.ms, &delay.start) < 2) delay = {};
+        return delay;
+    }();
+    if (lag.every > 0 && lag.ms > 0 && vb >= lag.start && vb % lag.every == 0) SDL_Delay(lag.ms);
     g_pause_available = pause_song_context();
     g_pause_replay = mem_r32(0x80071dd0) == 1;
     if (!g_script.empty()) g_script_held = script_vblank(vb);
@@ -1858,6 +1866,11 @@ int main(int argc, char **argv) {
             ImGui::Checkbox("VRAM viewer (F2)", &g_show_vram);
             ImGui::Text("Display %dx%d @ %d,%d  %s", g_gpu_display.hres, g_gpu_display.vres,
                         g_gpu_display.disp_x, g_gpu_display.disp_y, g_gpu_display.depth24 ? "24bpp" : "15bpp");
+            ImGui::Separator();
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("UltimateUJL is a fan project. It is not associated with or endorsed by Sony, NanaOn-Sha, "
+                                "Rodney Greenblat or Namco.");
+            ImGui::PopTextWrapPos();
             touchpad_drag_scroll();
             settings_busy = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) || ImGui::IsAnyItemActive();
             ImGui::End();

@@ -779,6 +779,89 @@ bool unscaled(const GpuPrim *p) {
     return su > 0.85f && su < 1.18f && sv > 0.85f && sv < 1.18f && area > 0.8f && area < 1.3f;
 }
 
+// Edges of this replay's normal-sized 3D triangles, so the thin-geometry fix can tell a free-standing sliver (a drum
+// stand) from a thin piece of a solid model (bevels). Widening the latter pushed
+// dark back edges out over their neighbors: black specks. Each replay supplies the edges for its primitive batches.
+std::vector<uint64_t> solid_edges;   // open addressing, 0 = empty
+uint64_t edge_key(const GpuVertex &a, const GpuVertex &b) {
+    auto pt = [](const GpuVertex &v) { return (uint64_t)(((uint32_t)(v.x * 256 + (g_subpixel ? v.fx : 0)) & 0xFFFFFu) * 2654435761u ^
+                                                         ((uint32_t)(v.y * 256 + (g_subpixel ? v.fy : 0)) & 0xFFFFFu) * 40503u); };
+    uint64_t p = pt(a), q = pt(b);
+    if (p > q) std::swap(p, q);
+    uint64_t key = p << 32 | q;
+    return key ? key : 1;
+}
+float tri_thickness(const GpuVertex *v, int *longest, float *len) {   // native pixels, across the longest edge
+    float x[3], y[3], best = -1;
+    for (int i = 0; i < 3; i++) { x[i] = v[i].x + (g_subpixel ? v[i].fx / 256.0f : 0.0f); y[i] = v[i].y + (g_subpixel ? v[i].fy / 256.0f : 0.0f); }
+    for (int i = 0; i < 3; i++) {
+        float dx = x[(i + 1) % 3] - x[i], dy = y[(i + 1) % 3] - y[i], l = dx * dx + dy * dy;
+        if (l > best) { best = l; *longest = i; }
+    }
+    *len = std::sqrt(best);
+    if (*len < 1e-3f) return 0;
+    return std::fabs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) / *len;
+}
+size_t edge_slot(uint64_t k) {
+    size_t m = solid_edges.size() - 1, i = (size_t)((k * 0x9E3779B97F4A7C15ull) >> 40) & m;
+    while (solid_edges[i] && solid_edges[i] != k) i = (i + 1) & m;
+    return i;
+}
+bool sliver_in_mesh(const GpuPrim *p) {   // one of its two long edges belongs to a normal-sized triangle too
+    if (solid_edges.empty()) return false;
+    int shortest = 0; float best = 1e30f;
+    for (int i = 0; i < 3; i++) {
+        float dx = (float)p->v[(i + 1) % 3].x - p->v[i].x, dy = (float)p->v[(i + 1) % 3].y - p->v[i].y, l = dx * dx + dy * dy;
+        if (l < best) { best = l; shortest = i; }
+    }
+    for (int i = 0; i < 3; i++)
+        if (i != shortest && solid_edges[edge_slot(edge_key(p->v[i], p->v[(i + 1) % 3]))]) return true;
+    return false;
+}
+
+void collect_solid_edges(const uint8_t *data, size_t len) {
+    if (!g_thin_fix) return;
+    size_t n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) {
+            size_t cap = 1024;
+            while (cap < n * 6) cap *= 2;
+            solid_edges.assign(cap, 0);
+        }
+        for (size_t off = 0; off + sizeof(RecHdr) <= len;) {
+            const RecHdr *h = (const RecHdr *)(data + off);
+            off += sizeof(RecHdr) + h->size;
+            if (h->type != REC_PRIM) continue;
+            const GpuPrim *p = (const GpuPrim *)(h + 1);
+            if (p->type != PRIM_TRI || !p->gte3d) continue;
+            int e; float l;
+            if (!pass) { n++; continue; }
+            if (tri_thickness(p->v, &e, &l) < 0.9f) continue;
+            for (int i = 0; i < 3; i++) { uint64_t k = edge_key(p->v[i], p->v[(i + 1) % 3]); solid_edges[edge_slot(k)] = k; }
+        }
+    }
+    // Strips of slivers (rounded edges): one next to a sliver that belongs to a mesh belongs to it too.
+    static std::vector<const GpuPrim *> thin;
+    thin.clear();
+    for (size_t off = 0; off + sizeof(RecHdr) <= len;) {
+        const RecHdr *h = (const RecHdr *)(data + off);
+        off += sizeof(RecHdr) + h->size;
+        const GpuPrim *p = (const GpuPrim *)(h + 1);
+        int e; float l;
+        if (h->type == REC_PRIM && p->type == PRIM_TRI && p->gte3d && tri_thickness(p->v, &e, &l) < 0.9f) thin.push_back(p);
+    }
+    for (int round = 0; round < 6; round++) {
+        size_t before = thin.size();
+        for (size_t i = 0; i < thin.size();) {
+            const GpuPrim *p = thin[i];
+            if (!sliver_in_mesh(p)) { i++; continue; }
+            for (int q = 0; q < 3; q++) { uint64_t k = edge_key(p->v[q], p->v[(q + 1) % 3]); solid_edges[edge_slot(k)] = k; }
+            thin[i] = thin.back();
+            thin.pop_back();
+        }
+        if (thin.size() == before) break;
+    }
+}
 void draw_prim(const GpuPrim *p) {
     if (p->clip_x1 < p->clip_x0 || p->clip_y1 < p->clip_y0) return;
     int bx0, by0, bx1, by1; // bounding box (native)
@@ -881,7 +964,7 @@ void draw_prim(const GpuPrim *p) {
                 float nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
                 float t = (o.x - a.x) * nx + (o.y - a.y) * ny; // signed thickness
                 if (t < 0) { nx = -nx; ny = -ny; t = -t; }
-                if (t < 0.9f) {
+                if (t < 0.9f && !sliver_in_mesh(p)) {
                     float grow = (1.0f - t) * 0.5f;
                     a.x -= nx * grow; a.y -= ny * grow; b.x -= nx * grow; b.y -= ny * grow;
                     o.x += nx * grow; o.y += ny * grow;
@@ -1359,6 +1442,7 @@ bool hw_replay(const uint8_t *data, size_t len, GpuDisplay *disp) {
     GlState st;
     save_state(st);
     gl_check("save_state");
+    collect_solid_edges(data, len);
     bool frame = false;
     size_t off = 0;
     while (off + sizeof(RecHdr) <= len) {
